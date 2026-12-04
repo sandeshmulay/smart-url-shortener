@@ -1,0 +1,176 @@
+
+package com.linksnap.linksnap.service;
+
+import com.linksnap.linksnap.dto.CreateUrlRequest;
+import com.linksnap.linksnap.dto.UrlResponse;
+import com.linksnap.linksnap.entity.ShortUrl;
+import com.linksnap.linksnap.repository.UrlRepository;
+import com.linksnap.linksnap.dto.UrlDetailsResponse;
+
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.web.server.ResponseStatusException;
+
+import org.springframework.http.HttpStatus;
+
+import java.net.URI;
+import java.security.SecureRandom;
+
+@Service
+public class UrlService {
+
+    private final UrlRepository urlRepository;
+
+    private static final String BASE_URL = "http://localhost:8080/";
+
+    private static final String CHARACTERS =
+            "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
+
+    private static final int CODE_LENGTH = 6;
+
+    private final SecureRandom secureRandom = new SecureRandom();
+
+    public UrlService(UrlRepository urlRepository) {
+        this.urlRepository = urlRepository;
+    }
+
+    @Transactional
+    public UrlResponse createShortUrl(CreateUrlRequest request) {
+
+        String originalUrl = request.originalUrl();
+
+        validateUrl(originalUrl);
+
+        String shortCode = generateUniqueShortCode();
+
+        ShortUrl shortUrl = new ShortUrl(
+                originalUrl,
+                shortCode
+        );
+
+        ShortUrl savedUrl = urlRepository.save(shortUrl);
+
+        return new UrlResponse(
+                savedUrl.getOriginalUrl(),
+                BASE_URL + savedUrl.getShortCode(),
+                savedUrl.getShortCode(),
+                savedUrl.getCreatedAt()
+        );
+    }
+
+    @Transactional
+    public String getOriginalUrl(String shortCode) {
+
+        ShortUrl shortUrl = urlRepository
+                .findByShortCode(shortCode)
+                .orElseThrow(() -> new ResponseStatusException(
+                        HttpStatus.NOT_FOUND,
+                        "Short URL not found"
+                ));
+
+        if (shortUrl.getExpiresAt() != null &&
+                shortUrl.getExpiresAt().isBefore(
+                        java.time.LocalDateTime.now())) {
+
+            throw new ResponseStatusException(
+                    HttpStatus.GONE,
+                    "Short URL has expired"
+            );
+        }
+
+        shortUrl.setClickCount(
+                shortUrl.getClickCount() + 1
+        );
+
+        urlRepository.save(shortUrl);
+
+        return shortUrl.getOriginalUrl();
+    }
+
+    private String generateUniqueShortCode() {
+
+        String shortCode;
+
+        do {
+            shortCode = generateRandomCode();
+        } while (urlRepository.existsByShortCode(shortCode));
+
+        return shortCode;
+    }
+
+    private String generateRandomCode() {
+
+        StringBuilder code = new StringBuilder();
+
+        for (int i = 0; i < CODE_LENGTH; i++) {
+
+            int index = secureRandom.nextInt(
+                    CHARACTERS.length()
+            );
+
+            code.append(CHARACTERS.charAt(index));
+        }
+
+        return code.toString();
+    }
+
+    private void validateUrl(String url) {
+
+        try {
+            URI uri = URI.create(url);
+
+            String scheme = uri.getScheme();
+
+            if (scheme == null ||
+                    (!scheme.equalsIgnoreCase("http") &&
+                            !scheme.equalsIgnoreCase("https")) ||
+                    uri.getHost() == null) {
+
+                throw new IllegalArgumentException();
+            }
+
+        } catch (IllegalArgumentException exception) {
+
+            throw new ResponseStatusException(
+                    HttpStatus.BAD_REQUEST,
+                    "Invalid URL. Provide a valid HTTP or HTTPS URL."
+            );
+        }
+    }
+
+
+    @Transactional(readOnly = true)
+    public UrlDetailsResponse getUrlDetails(String shortCode) {
+
+        ShortUrl shortUrl = urlRepository
+                .findByShortCode(shortCode)
+                .orElseThrow(() -> new ResponseStatusException(
+                        HttpStatus.NOT_FOUND,
+                        "Short URL not found"
+                ));
+
+        return new UrlDetailsResponse(
+                shortUrl.getId(),
+                shortUrl.getOriginalUrl(),
+                shortUrl.getShortCode(),
+                BASE_URL + shortUrl.getShortCode(),
+                shortUrl.getCreatedAt(),
+                shortUrl.getExpiresAt(),
+                shortUrl.getClickCount()
+        );
+    }
+
+    @Transactional
+    public void deleteShortUrl(String shortCode) {
+
+        ShortUrl shortUrl = urlRepository
+                .findByShortCode(shortCode)
+                .orElseThrow(() -> new ResponseStatusException(
+                        HttpStatus.NOT_FOUND,
+                        "Short URL not found"
+                ));
+
+        urlRepository.delete(shortUrl);
+    }
+
+}

@@ -1,0 +1,145 @@
+# Smart URL Shortener
+
+A REST API for shortening URLs, built with Spring Boot and PostgreSQL. It generates short codes, redirects to the original URL, counts clicks, and lets you look up or delete short links.
+
+## Features
+
+- Create short URLs with a random 6-character alphanumeric code (generated with `SecureRandom`)
+- Redirect from a short code to the original URL (HTTP 302)
+- Click counting on every redirect
+- Expired links return HTTP 410 Gone
+- Look up details for a short URL (original URL, created time, expiry, click count)
+- Delete short URLs
+- Input validation: URLs must start with `http://` or `https://` and be at most 2048 characters
+
+## Tech Stack
+
+- Java 17
+- Spring Boot 4.2 (Web MVC, Data JPA, Validation)
+- PostgreSQL
+- Maven (wrapper included)
+
+## Getting Started
+
+### Prerequisites
+
+- Java 17 or later
+- PostgreSQL running locally
+
+### 1. Clone the repository
+
+```bash
+git clone https://github.com/sandeshmulay/smart-url-shortener.git
+cd smart-url-shortener
+```
+
+### 2. Create the database
+
+```sql
+CREATE DATABASE linksnap_db;
+```
+
+The `short_urls` table is created automatically by Hibernate on startup (`spring.jpa.hibernate.ddl-auto=update`).
+
+### 3. Configure environment variables
+
+Copy `.env.example` to `.env`:
+
+```bash
+cp .env.example .env
+```
+
+Then open `.env` and fill in your local database username and password:
+
+```properties
+DB_URL=jdbc:postgresql://localhost:5432/linksnap_db
+DB_USERNAME=your_db_username
+DB_PASSWORD=your_db_password
+```
+
+`.env` is listed in `.gitignore`, so your credentials stay out of version control. `DB_URL` is optional and defaults to `jdbc:postgresql://localhost:5432/linksnap_db`.
+
+### 4. Run the application
+
+```bash
+./mvnw spring-boot:run
+```
+
+On Windows:
+
+```bash
+mvnw.cmd spring-boot:run
+```
+
+The API starts at `http://localhost:8080`.
+
+## API Endpoints
+
+| Method | Endpoint                 | Description                          | Success response |
+|--------|--------------------------|--------------------------------------|------------------|
+| POST   | `/api/urls`              | Create a short URL                   | `201 Created`    |
+| GET    | `/{shortCode}`           | Redirect to the original URL         | `302 Found`      |
+| GET    | `/api/urls/{shortCode}`  | Get details for a short URL          | `200 OK`         |
+| DELETE | `/api/urls/{shortCode}`  | Delete a short URL                   | `204 No Content` |
+
+### Create a short URL
+
+```bash
+curl -X POST http://localhost:8080/api/urls \
+  -H "Content-Type: application/json" \
+  -d '{"originalUrl": "https://example.com/some/long/path"}'
+```
+
+Response:
+
+```json
+{
+  "originalUrl": "https://example.com/some/long/path",
+  "shortUrl": "http://localhost:8080/aB3xY9",
+  "shortCode": "aB3xY9",
+  "createdAt": "2026-01-01T10:00:00"
+}
+```
+
+### Get short URL details
+
+```bash
+curl http://localhost:8080/api/urls/aB3xY9
+```
+
+Response:
+
+```json
+{
+  "id": 1,
+  "originalUrl": "https://example.com/some/long/path",
+  "shortCode": "aB3xY9",
+  "shortUrl": "http://localhost:8080/aB3xY9",
+  "createdAt": "2026-01-01T10:00:00",
+  "expiresAt": null,
+  "clickCount": 3
+}
+```
+
+### Error responses
+
+| Status            | When                                                        |
+|-------------------|-------------------------------------------------------------|
+| `400 Bad Request` | The URL is missing, too long, or not a valid HTTP/HTTPS URL |
+| `404 Not Found`   | The short code does not exist                               |
+| `410 Gone`        | The short URL has expired                                   |
+
+## Project Structure
+
+```
+src/main/java/com/linksnap/linksnap/
+├── controller/   # REST endpoints (UrlController)
+├── dto/          # Request and response records
+├── entity/       # JPA entity (ShortUrl)
+├── repository/   # Spring Data repository (UrlRepository)
+└── service/      # Business logic (UrlService)
+```
+
+## Author
+
+**Sandesh Mulay** — [GitHub](https://github.com/sandeshmulay)
