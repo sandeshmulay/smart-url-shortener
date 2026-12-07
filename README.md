@@ -14,7 +14,7 @@ A REST API for shortening URLs, built with Spring Boot and PostgreSQL. It genera
 
 ## Tech Stack
 
-- Java 17
+- Java 21
 - Spring Boot 4.2 (Web MVC, Data JPA, Validation)
 - PostgreSQL
 - Maven (wrapper included)
@@ -23,7 +23,7 @@ A REST API for shortening URLs, built with Spring Boot and PostgreSQL. It genera
 
 ### Prerequisites
 
-- Java 17 or later
+- Java 21 or later
 - PostgreSQL running locally
 
 ### 1. Clone the repository
