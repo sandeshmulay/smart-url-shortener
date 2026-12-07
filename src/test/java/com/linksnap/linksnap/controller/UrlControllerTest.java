@@ -27,6 +27,7 @@ import com.linksnap.linksnap.exception.ManagementTokenRejectedException;
 import com.linksnap.linksnap.exception.ManagementTokenRequiredException;
 import com.linksnap.linksnap.exception.ShortUrlExpiredException;
 import com.linksnap.linksnap.exception.ShortUrlNotFoundException;
+import com.linksnap.linksnap.service.UrlNormalizer;
 import com.linksnap.linksnap.service.UrlService;
 import java.time.Instant;
 import org.junit.jupiter.api.Test;
@@ -204,7 +205,23 @@ class UrlControllerTest {
     }
 
     @Test
-    void schemeValidationFailureListsTheField() throws Exception {
+    void missingUrlListsTheFieldWithoutCallingTheService() throws Exception {
+        mockMvc.perform(postJson("{}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(content().contentType(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.detail").value("Request validation failed"))
+                .andExpect(jsonPath("$.instance").value("/api/urls"))
+                .andExpect(jsonPath("$.errors", hasSize(1)))
+                .andExpect(jsonPath("$.errors[0].field").value("originalUrl"))
+                .andExpect(jsonPath("$.errors[0].message").value("Original URL is required"));
+
+        verify(urlService, never()).createShortUrl(any());
+    }
+
+    @Test
+    void urlRejectedByServiceListsTheFieldAndReason() throws Exception {
+        when(urlService.createShortUrl(any())).thenThrow(new InvalidUrlException(UrlNormalizer.SCHEME));
+
         mockMvc.perform(postJson("{\"originalUrl\":\"ftp://example.com\"}"))
                 .andExpect(status().isBadRequest())
                 .andExpect(content().contentType(MediaType.APPLICATION_PROBLEM_JSON))
@@ -213,36 +230,6 @@ class UrlControllerTest {
                 .andExpect(jsonPath("$.errors", hasSize(1)))
                 .andExpect(jsonPath("$.errors[0].field").value("originalUrl"))
                 .andExpect(jsonPath("$.errors[0].message").value("URL must start with http:// or https://"));
-    }
-
-    @Test
-    void missingUrlListsTheField() throws Exception {
-        mockMvc.perform(postJson("{}"))
-                .andExpect(status().isBadRequest())
-                .andExpect(jsonPath("$.errors", hasSize(1)))
-                .andExpect(jsonPath("$.errors[0].field").value("originalUrl"))
-                .andExpect(jsonPath("$.errors[0].message").value("Original URL is required"));
-    }
-
-    @Test
-    void tooLongUrlListsTheField() throws Exception {
-        String longUrl = "https://example.com/" + "a".repeat(2048);
-
-        mockMvc.perform(postJson("{\"originalUrl\":\"" + longUrl + "\"}"))
-                .andExpect(status().isBadRequest())
-                .andExpect(jsonPath("$.errors[0].message").value("URL must not exceed 2048 characters"));
-    }
-
-    @Test
-    void urlRejectedByServiceListsTheField() throws Exception {
-        when(urlService.createShortUrl(any())).thenThrow(new InvalidUrlException());
-
-        mockMvc.perform(postJson("{\"originalUrl\":\"https://exa mple.com\"}"))
-                .andExpect(status().isBadRequest())
-                .andExpect(content().contentType(MediaType.APPLICATION_PROBLEM_JSON))
-                .andExpect(jsonPath("$.detail").value("Request validation failed"))
-                .andExpect(jsonPath("$.errors[0].field").value("originalUrl"))
-                .andExpect(jsonPath("$.errors[0].message").value("Invalid URL. Provide a valid HTTP or HTTPS URL."));
     }
 
     @Test

@@ -10,7 +10,9 @@ A REST API for shortening URLs, built with Spring Boot and PostgreSQL. It genera
 - Expired links return HTTP 410 Gone
 - Look up details for a short URL (original URL, created time, expiry, click count)
 - Delete short URLs
-- Input validation: URLs must start with `http://` or `https://` and be at most 2048 characters
+- Input validation: absolute `http://` or `https://` URLs (scheme in any case) with a valid host, at most 2048 characters.
+  Characters people paste but URLs do not allow (spaces, `|`, `{ }`, non-ASCII letters, ...) are percent-encoded the
+  way browsers encode them, and the normalized URL is what is stored and returned
 
 ## Tech Stack
 

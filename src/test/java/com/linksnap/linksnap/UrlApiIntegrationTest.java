@@ -148,7 +148,32 @@ class UrlApiIntegrationTest {
     }
 
     @Test
-    void beanValidationFailureIsAProblemWithFieldErrors() throws Exception {
+    void uppercaseSchemeAndUnencodedCharactersAreAcceptedAndNormalized() throws Exception {
+        String pasted = "HTTPS://Example.com/my file|v2.pdf?tags={a,b}";
+        String normalized = "https://example.com/my%20file%7Cv2.pdf?tags=%7Ba,b%7D";
+
+        HttpResponse<String> created = send("POST", "/api/urls", "{\"originalUrl\":\"" + pasted + "\"}");
+        assertThat(created.statusCode()).isEqualTo(201);
+        assertThat(JsonPath.<String>read(created.body(), "$.originalUrl")).isEqualTo(normalized);
+
+        String code = JsonPath.read(created.body(), "$.shortCode");
+        HttpResponse<String> redirect = send("GET", "/" + code, null);
+        assertThat(redirect.statusCode()).isEqualTo(302);
+        assertThat(redirect.headers().firstValue("Location")).hasValue(normalized);
+    }
+
+    @Test
+    void missingUrlIsAProblemWithFieldErrors() throws Exception {
+        HttpResponse<String> response = send("POST", "/api/urls", "{\"originalUrl\":\"  \"}");
+
+        assertThat(response.statusCode()).isEqualTo(400);
+        assertThat(response.headers().firstValue("Content-Type")).hasValue("application/problem+json");
+        assertThat(JsonPath.<String>read(response.body(), "$.errors[0].field")).isEqualTo("originalUrl");
+        assertThat(JsonPath.<String>read(response.body(), "$.errors[0].message")).isEqualTo("Original URL is required");
+    }
+
+    @Test
+    void unsupportedSchemeIsAProblemWithFieldErrors() throws Exception {
         HttpResponse<String> response = send("POST", "/api/urls", "{\"originalUrl\":\"ftp://example.com\"}");
 
         assertThat(response.statusCode()).isEqualTo(400);
@@ -159,13 +184,24 @@ class UrlApiIntegrationTest {
     }
 
     @Test
-    void serviceValidationFailureIsAProblemWithFieldErrors() throws Exception {
+    void invalidHostIsAProblemWithTheReason() throws Exception {
         HttpResponse<String> response = send("POST", "/api/urls", "{\"originalUrl\":\"https://exa mple.com\"}");
 
         assertThat(response.statusCode()).isEqualTo(400);
         assertThat(JsonPath.<String>read(response.body(), "$.errors[0].field")).isEqualTo("originalUrl");
         assertThat(JsonPath.<String>read(response.body(), "$.errors[0].message"))
-                .isEqualTo("Invalid URL. Provide a valid HTTP or HTTPS URL.");
+                .isEqualTo("URL must include a valid host name, such as example.com");
+    }
+
+    @Test
+    void tooLongUrlIsAProblemWithTheReason() throws Exception {
+        String longUrl = "https://example.com/" + "a".repeat(2048);
+
+        HttpResponse<String> response = send("POST", "/api/urls", "{\"originalUrl\":\"" + longUrl + "\"}");
+
+        assertThat(response.statusCode()).isEqualTo(400);
+        assertThat(JsonPath.<String>read(response.body(), "$.errors[0].message"))
+                .isEqualTo("URL must not exceed 2048 characters");
     }
 
     private HttpResponse<String> sendWithToken(String method, String path, String token) throws Exception {

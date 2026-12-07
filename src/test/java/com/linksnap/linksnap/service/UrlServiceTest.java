@@ -126,18 +126,31 @@ class UrlServiceTest {
 
         @ParameterizedTest
         @ValueSource(strings = {
-                "https://example.com/a b",
-                "https://example.com/search?q=a|b",
-                "https://example.com/{id}",
                 "http://my_host.local/",
                 "http://",
                 "https://.",
-                "ftp://example.com/file"
+                "ftp://example.com/file",
+                "HTTPS:example.com",
+                "https://example.com/a\nb"
         })
         void rejectsUrlsThatAreNotUsableHttpUrls(String url) {
             assertThatThrownBy(() -> urlService.createShortUrl(new CreateUrlRequest(url)))
                     .isInstanceOf(InvalidUrlException.class);
             verifyNoInteractions(urlRepository);
+        }
+
+        @Test
+        void storesAndReturnsTheNormalizedUrl() {
+            when(urlRepository.saveAndFlush(any(ShortUrl.class))).thenAnswer(invocation -> invocation.getArgument(0));
+
+            UrlResponse response = urlService.createShortUrl(
+                    new CreateUrlRequest("HTTPS://Example.com/a b?q=x|y&t={z}"));
+
+            ArgumentCaptor<ShortUrl> saved = ArgumentCaptor.forClass(ShortUrl.class);
+            verify(urlRepository).saveAndFlush(saved.capture());
+            assertThat(saved.getValue().getOriginalUrl())
+                    .isEqualTo("https://example.com/a%20b?q=x%7Cy&t=%7Bz%7D");
+            assertThat(response.originalUrl()).isEqualTo(saved.getValue().getOriginalUrl());
         }
 
         @Test

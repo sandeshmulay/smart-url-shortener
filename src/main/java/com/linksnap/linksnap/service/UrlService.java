@@ -5,7 +5,6 @@ import com.linksnap.linksnap.dto.CreateUrlRequest;
 import com.linksnap.linksnap.dto.UrlDetailsResponse;
 import com.linksnap.linksnap.dto.UrlResponse;
 import com.linksnap.linksnap.entity.ShortUrl;
-import com.linksnap.linksnap.exception.InvalidUrlException;
 import com.linksnap.linksnap.exception.ManagementTokenRejectedException;
 import com.linksnap.linksnap.exception.ManagementTokenRequiredException;
 import com.linksnap.linksnap.exception.ShortUrlExpiredException;
@@ -19,7 +18,6 @@ import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
-import java.net.URI;
 import java.security.SecureRandom;
 import java.sql.SQLException;
 import java.time.Clock;
@@ -68,9 +66,7 @@ public class UrlService {
      */
     public UrlResponse createShortUrl(CreateUrlRequest request) {
 
-        String originalUrl = request.originalUrl();
-
-        validateUrl(originalUrl);
+        String originalUrl = UrlNormalizer.normalize(request.originalUrl()).toString();
 
         Instant createdAt = now();
 
@@ -207,27 +203,6 @@ public class UrlService {
         }
 
         return code.toString();
-    }
-
-    private void validateUrl(String url) {
-
-        try {
-            URI uri = URI.create(url);
-
-            String scheme = uri.getScheme();
-
-            if (scheme == null ||
-                    (!scheme.equalsIgnoreCase("http") &&
-                            !scheme.equalsIgnoreCase("https")) ||
-                    uri.getHost() == null) {
-
-                throw new InvalidUrlException();
-            }
-
-        } catch (IllegalArgumentException exception) {
-
-            throw new InvalidUrlException();
-        }
     }
 
     static boolean isUniqueViolation(DataIntegrityViolationException exception) {
