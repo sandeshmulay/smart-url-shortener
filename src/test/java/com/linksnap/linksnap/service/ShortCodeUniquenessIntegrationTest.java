@@ -6,6 +6,7 @@ import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import com.linksnap.linksnap.TestcontainersConfiguration;
 import com.linksnap.linksnap.entity.ShortUrl;
 import com.linksnap.linksnap.repository.UrlRepository;
+import java.time.Instant;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.context.SpringBootTest;
@@ -25,9 +26,9 @@ class ShortCodeUniquenessIntegrationTest {
 
     @Test
     void duplicateShortCodeIsDetectedAsUniqueViolation() {
-        urlRepository.saveAndFlush(new ShortUrl("https://example.com/a", "dup001"));
+        urlRepository.saveAndFlush(new ShortUrl("https://example.com/a", "dup001", Instant.now()));
 
-        assertThatThrownBy(() -> urlRepository.saveAndFlush(new ShortUrl("https://example.com/b", "dup001")))
+        assertThatThrownBy(() -> urlRepository.saveAndFlush(new ShortUrl("https://example.com/b", "dup001", Instant.now())))
                 .isInstanceOfSatisfying(DataIntegrityViolationException.class,
                         exception -> assertThat(UrlService.isUniqueViolation(exception)).isTrue());
     }

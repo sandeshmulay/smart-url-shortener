@@ -12,10 +12,12 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.linksnap.linksnap.dto.UrlDetailsResponse;
 import com.linksnap.linksnap.exception.InvalidUrlException;
 import com.linksnap.linksnap.exception.ShortUrlExpiredException;
 import com.linksnap.linksnap.exception.ShortUrlNotFoundException;
 import com.linksnap.linksnap.service.UrlService;
+import java.time.Instant;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
@@ -31,6 +33,20 @@ class UrlControllerTest {
 
     @MockitoBean
     private UrlService urlService;
+
+    // --- response format ---
+
+    @Test
+    void timestampsAreIso8601Utc() throws Exception {
+        when(urlService.getUrlDetails("aB3xY9")).thenReturn(new UrlDetailsResponse(
+                1L, "https://example.com", "aB3xY9", "https://lnk.test/aB3xY9",
+                Instant.parse("2026-01-01T10:00:00Z"), Instant.parse("2026-02-01T00:00:00.123456Z"), 3L));
+
+        mockMvc.perform(get("/api/urls/aB3xY9"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.createdAt").value("2026-01-01T10:00:00Z"))
+                .andExpect(jsonPath("$.expiresAt").value("2026-02-01T00:00:00.123456Z"));
+    }
 
     // --- error responses (RFC 9457 problem details) ---
 

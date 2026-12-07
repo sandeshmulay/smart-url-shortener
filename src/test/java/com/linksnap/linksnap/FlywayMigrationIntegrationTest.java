@@ -2,6 +2,11 @@ package com.linksnap.linksnap;
 
 import static org.assertj.core.api.Assertions.assertThat;
 
+import java.time.Instant;
+import java.time.LocalDateTime;
+import java.time.OffsetDateTime;
+import java.time.ZoneId;
+import java.util.List;
 import javax.sql.DataSource;
 import org.flywaydb.core.Flyway;
 import org.flywaydb.core.api.output.MigrateResult;
@@ -24,19 +29,22 @@ class FlywayMigrationIntegrationTest {
     void freshDatabaseIsBuiltByMigrations() {
         JdbcTemplate jdbc = new JdbcTemplate(dataSource);
 
-        Integer appliedV1 = jdbc.queryForObject(
-                "select count(*) from flyway_schema_history where version = '1' and type = 'SQL' and success",
-                Integer.class);
+        List<String> applied = jdbc.queryForList(
+                "select version from flyway_schema_history where type = 'SQL' and success order by installed_rank",
+                String.class);
 
-        assertThat(appliedV1).isEqualTo(1);
+        assertThat(applied).containsExactly("1", "2");
+        assertThat(timestampColumnTypes(jdbc, "public"))
+                .containsOnly("timestamp with time zone");
     }
 
     /**
      * Simulates the developer database: a schema Hibernate created before Flyway existed,
-     * already holding data. Flyway must adopt it at V1 instead of re-running V1.
+     * already holding data. Flyway must adopt it at V1 instead of re-running V1, then apply
+     * the later migrations, converting the stored local times to the instants they meant.
      */
     @Test
-    void existingHibernateSchemaIsBaselinedAtV1() {
+    void existingHibernateSchemaIsBaselinedAtV1ThenMigrated() {
         JdbcTemplate jdbc = new JdbcTemplate(dataSource);
         jdbc.execute("DROP SCHEMA IF EXISTS " + LEGACY_SCHEMA + " CASCADE");
         jdbc.execute("CREATE SCHEMA " + LEGACY_SCHEMA);
@@ -63,10 +71,27 @@ class FlywayMigrationIntegrationTest {
                 .load();
         MigrateResult result = flyway.migrate();
 
-        assertThat(result.migrationsExecuted).isZero();
-        assertThat(flyway.info().current().getVersion().getVersion()).isEqualTo("1");
+        // V1 is skipped (baselined), V2 runs
+        assertThat(result.migrationsExecuted).isEqualTo(1);
+        assertThat(result.targetSchemaVersion).isEqualTo("2");
+        assertThat(timestampColumnTypes(jdbc, LEGACY_SCHEMA)).containsOnly("timestamp with time zone");
+
+        // The legacy value was a wall-clock time in the JVM's zone (the driver uses it as the
+        // session zone); after V2 it must be the same moment, now stored as an instant.
+        Instant expected = LocalDateTime.of(2026, 1, 1, 10, 0).atZone(ZoneId.systemDefault()).toInstant();
+        OffsetDateTime createdAt = jdbc.queryForObject(
+                "select created_at from legacy_baseline.short_urls where short_code = 'legacy'", OffsetDateTime.class);
+        assertThat(createdAt.toInstant()).isEqualTo(expected);
         assertThat(jdbc.queryForObject(
                 "select click_count from legacy_baseline.short_urls where short_code = 'legacy'", Long.class))
                 .isEqualTo(3L);
+    }
+
+    private static List<String> timestampColumnTypes(JdbcTemplate jdbc, String schema) {
+        return jdbc.queryForList(
+                "select data_type from information_schema.columns "
+                        + "where table_schema = ? and table_name = 'short_urls' "
+                        + "and column_name in ('created_at', 'expires_at')",
+                String.class, schema);
     }
 }

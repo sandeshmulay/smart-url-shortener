@@ -1,7 +1,7 @@
 package com.linksnap.linksnap.entity;
 
 import jakarta.persistence.*;
-import java.time.LocalDateTime;
+import java.time.Instant;
 
 @Entity
 @Table(name = "short_urls")
@@ -18,20 +18,20 @@ public class ShortUrl {
     private String shortCode;
 
     @Column(nullable = false)
-    private LocalDateTime createdAt;
+    private Instant createdAt;
 
-    private LocalDateTime expiresAt;
+    private Instant expiresAt;
 
     @Column(nullable = false)
     private Long clickCount = 0L;
 
-    public ShortUrl() {
+    protected ShortUrl() {
     }
 
-    public ShortUrl(String originalUrl, String shortCode) {
+    public ShortUrl(String originalUrl, String shortCode, Instant createdAt) {
         this.originalUrl = originalUrl;
         this.shortCode = shortCode;
-        this.createdAt = LocalDateTime.now();
+        this.createdAt = createdAt;
         this.clickCount = 0L;
     }
 
@@ -55,16 +55,20 @@ public class ShortUrl {
         this.shortCode = shortCode;
     }
 
-    public LocalDateTime getCreatedAt() {
+    public Instant getCreatedAt() {
         return createdAt;
     }
 
-    public LocalDateTime getExpiresAt() {
+    public Instant getExpiresAt() {
         return expiresAt;
     }
 
-    public void setExpiresAt(LocalDateTime expiresAt) {
+    public void setExpiresAt(Instant expiresAt) {
         this.expiresAt = expiresAt;
+    }
+
+    public boolean isExpiredAt(Instant now) {
+        return expiresAt != null && expiresAt.isBefore(now);
     }
 
     public Long getClickCount() {

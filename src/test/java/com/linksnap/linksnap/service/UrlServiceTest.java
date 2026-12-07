@@ -13,6 +13,9 @@ import com.linksnap.linksnap.dto.UrlResponse;
 import com.linksnap.linksnap.entity.ShortUrl;
 import com.linksnap.linksnap.repository.UrlRepository;
 import java.sql.SQLException;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.ZoneOffset;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
@@ -30,7 +33,8 @@ class UrlServiceTest {
 
     @BeforeEach
     void setUp() {
-        urlService = new UrlService(urlRepository, new AppProperties("https://lnk.test"));
+        urlService = new UrlService(urlRepository, new AppProperties("https://lnk.test"),
+                Clock.fixed(Instant.parse("2026-01-01T10:00:00Z"), ZoneOffset.UTC));
     }
 
     // --- short code collisions ---

@@ -5,6 +5,7 @@ import static org.assertj.core.api.Assertions.assertThat;
 import com.linksnap.linksnap.entity.ShortUrl;
 import com.linksnap.linksnap.repository.UrlRepository;
 import java.net.URI;
+import java.time.Instant;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
@@ -69,7 +70,7 @@ class RedirectClickCountingIntegrationTest {
     }
 
     private String saveLink(String code) {
-        urlRepository.save(new ShortUrl("https://example.com/target", code));
+        urlRepository.save(new ShortUrl("https://example.com/target", code, Instant.now()));
         return code;
     }
 

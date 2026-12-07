@@ -19,7 +19,9 @@ import org.springframework.transaction.annotation.Transactional;
 import java.net.URI;
 import java.security.SecureRandom;
 import java.sql.SQLException;
-import java.time.LocalDateTime;
+import java.time.Clock;
+import java.time.Instant;
+import java.time.temporal.ChronoUnit;
 
 @Service
 public class UrlService {
@@ -40,11 +42,14 @@ public class UrlService {
 
     private final AppProperties appProperties;
 
+    private final Clock clock;
+
     private final SecureRandom secureRandom = new SecureRandom();
 
-    public UrlService(UrlRepository urlRepository, AppProperties appProperties) {
+    public UrlService(UrlRepository urlRepository, AppProperties appProperties, Clock clock) {
         this.urlRepository = urlRepository;
         this.appProperties = appProperties;
+        this.clock = clock;
     }
 
     /**
@@ -61,10 +66,12 @@ public class UrlService {
 
         validateUrl(originalUrl);
 
+        Instant createdAt = now();
+
         for (int attempt = 1; attempt <= MAX_CODE_ATTEMPTS; attempt++) {
             try {
                 ShortUrl savedUrl = urlRepository.saveAndFlush(
-                        new ShortUrl(originalUrl, generateRandomCode())
+                        new ShortUrl(originalUrl, generateRandomCode(), createdAt)
                 );
 
                 return new UrlResponse(
@@ -143,13 +150,20 @@ public class UrlService {
 
         ShortUrl shortUrl = findShortUrl(shortCode);
 
-        if (shortUrl.getExpiresAt() != null &&
-                shortUrl.getExpiresAt().isBefore(LocalDateTime.now())) {
-
+        if (shortUrl.isExpiredAt(now())) {
             throw new ShortUrlExpiredException();
         }
 
         return shortUrl;
+    }
+
+    /**
+     * Current time at PostgreSQL's microsecond precision, so values returned to clients
+     * match what is stored and later read back.
+     */
+    private Instant now() {
+
+        return Instant.now(clock).truncatedTo(ChronoUnit.MICROS);
     }
 
     private String generateRandomCode() {
