@@ -143,6 +143,22 @@ Response:
 }
 ```
 
+### Rate limit
+
+Link creation (`POST /api/urls`) is limited per client IP address (per /64 network for
+IPv6): by default 10 links at once, refilling at 10 per minute. Over the limit the API
+answers `429 Too Many Requests` with a `Retry-After` header (seconds). Invalid requests
+count too. Configure it with `app.rate-limit.create-links.*` in `application.properties`.
+
+The limit is kept in memory, per application instance.
+
+**Behind a reverse proxy or load balancer**, every request comes from the proxy's address,
+so all clients would share one limit. Have the proxy set `X-Forwarded-For` and set
+`server.forward-headers-strategy=native`; Tomcat then uses the forwarded client IP for
+requests coming from trusted proxy addresses (`server.tomcat.remoteip.internal-proxies`).
+Do not use `framework` for this, which trusts the header from any client. Without a proxy,
+leave the setting unset.
+
 ### Error responses
 
 | Status            | When                                                        |
@@ -152,6 +168,7 @@ Response:
 | `403 Forbidden`   | `DELETE` with a wrong token, or for a link that has no token |
 | `404 Not Found`   | The short code does not exist                               |
 | `410 Gone`        | The short URL has expired                                   |
+| `429 Too Many Requests` | Too many links created from your address; see `Retry-After` |
 
 ## Project Structure
 

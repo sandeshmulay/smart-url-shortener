@@ -19,6 +19,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.linksnap.linksnap.config.ClockConfig;
 import com.linksnap.linksnap.dto.CreateUrlRequest;
 import com.linksnap.linksnap.dto.UrlDetailsResponse;
 import com.linksnap.linksnap.dto.UrlResponse;
@@ -33,11 +34,13 @@ import java.time.Instant;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
+import org.springframework.context.annotation.Import;
 import org.springframework.http.MediaType;
 import org.springframework.test.context.bean.override.mockito.MockitoBean;
 import org.springframework.test.web.servlet.MockMvc;
 
 @WebMvcTest(UrlController.class)
+@Import(ClockConfig.class) // needed by the rate-limit interceptor that WebConfig registers
 class UrlControllerTest {
 
     @Autowired
