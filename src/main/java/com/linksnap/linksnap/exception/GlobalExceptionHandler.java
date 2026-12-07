@@ -48,6 +48,16 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
         return problem(HttpStatus.GONE, ex.getMessage(), request);
     }
 
+    @ExceptionHandler(ManagementTokenRequiredException.class)
+    ProblemDetail handleTokenRequired(ManagementTokenRequiredException ex, HttpServletRequest request) {
+        return problem(HttpStatus.UNAUTHORIZED, ex.getMessage(), request);
+    }
+
+    @ExceptionHandler(ManagementTokenRejectedException.class)
+    ProblemDetail handleTokenRejected(ManagementTokenRejectedException ex, HttpServletRequest request) {
+        return problem(HttpStatus.FORBIDDEN, ex.getMessage(), request);
+    }
+
     @ExceptionHandler(InvalidUrlException.class)
     ProblemDetail handleInvalidUrl(InvalidUrlException ex, HttpServletRequest request) {
         ProblemDetail problem = problem(HttpStatus.BAD_REQUEST, VALIDATION_FAILED, request);

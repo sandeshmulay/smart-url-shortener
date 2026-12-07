@@ -25,6 +25,10 @@ public class ShortUrl {
     @Column(nullable = false)
     private Long clickCount = 0L;
 
+    /** SHA-256 of the link's management token; null for links created before tokens existed. */
+    @Column(length = 64)
+    private String managementTokenHash;
+
     protected ShortUrl() {
     }
 
@@ -77,5 +81,13 @@ public class ShortUrl {
 
     public void setClickCount(Long clickCount) {
         this.clickCount = clickCount;
+    }
+
+    public String getManagementTokenHash() {
+        return managementTokenHash;
+    }
+
+    public void setManagementTokenHash(String managementTokenHash) {
+        this.managementTokenHash = managementTokenHash;
     }
 }

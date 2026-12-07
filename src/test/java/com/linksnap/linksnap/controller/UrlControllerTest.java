@@ -23,6 +23,8 @@ import com.linksnap.linksnap.dto.CreateUrlRequest;
 import com.linksnap.linksnap.dto.UrlDetailsResponse;
 import com.linksnap.linksnap.dto.UrlResponse;
 import com.linksnap.linksnap.exception.InvalidUrlException;
+import com.linksnap.linksnap.exception.ManagementTokenRejectedException;
+import com.linksnap.linksnap.exception.ManagementTokenRequiredException;
 import com.linksnap.linksnap.exception.ShortUrlExpiredException;
 import com.linksnap.linksnap.exception.ShortUrlNotFoundException;
 import com.linksnap.linksnap.service.UrlService;
@@ -40,23 +42,28 @@ class UrlControllerTest {
     @Autowired
     private MockMvc mockMvc;
 
+    private static final String TOKEN = "q9V1nX0yLk3hJt8RwZ2mB5cE7pA4sD6fG1uI0oP2rTw";
+
     @MockitoBean
     private UrlService urlService;
 
     // --- success paths ---
 
     @Test
-    void createReturns201WithShortLink() throws Exception {
+    void createReturns201WithShortLinkAndUncacheableManagementToken() throws Exception {
         when(urlService.createShortUrl(new CreateUrlRequest("https://example.com/path"))).thenReturn(new UrlResponse(
-                "https://example.com/path", "https://lnk.test/aB3xY9", "aB3xY9", Instant.parse("2026-01-01T10:00:00Z")));
+                "https://example.com/path", "https://lnk.test/aB3xY9", "aB3xY9", Instant.parse("2026-01-01T10:00:00Z"),
+                TOKEN));
 
         mockMvc.perform(postJson("{\"originalUrl\":\"https://example.com/path\"}"))
                 .andExpect(status().isCreated())
                 .andExpect(content().contentType(MediaType.APPLICATION_JSON))
+                .andExpect(header().string("Cache-Control", "no-store"))
                 .andExpect(jsonPath("$.originalUrl").value("https://example.com/path"))
                 .andExpect(jsonPath("$.shortUrl").value("https://lnk.test/aB3xY9"))
                 .andExpect(jsonPath("$.shortCode").value("aB3xY9"))
-                .andExpect(jsonPath("$.createdAt").value("2026-01-01T10:00:00Z"));
+                .andExpect(jsonPath("$.createdAt").value("2026-01-01T10:00:00Z"))
+                .andExpect(jsonPath("$.managementToken").value(TOKEN));
     }
 
     @Test
@@ -99,18 +106,42 @@ class UrlControllerTest {
     }
 
     @Test
-    void deleteReturns204() throws Exception {
-        mockMvc.perform(delete("/api/urls/aB3xY9"))
+    void deleteWithTokenReturns204() throws Exception {
+        mockMvc.perform(delete("/api/urls/aB3xY9").header("X-Management-Token", TOKEN))
                 .andExpect(status().isNoContent());
 
-        verify(urlService).deleteShortUrl("aB3xY9");
+        verify(urlService).deleteShortUrl("aB3xY9", TOKEN);
+    }
+
+    @Test
+    void deleteWithoutTokenReturns401Problem() throws Exception {
+        doThrow(new ManagementTokenRequiredException()).when(urlService).deleteShortUrl("aB3xY9", null);
+
+        mockMvc.perform(delete("/api/urls/aB3xY9"))
+                .andExpect(status().isUnauthorized())
+                .andExpect(content().contentType(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.status").value(401))
+                .andExpect(jsonPath("$.detail").value(
+                        "Management token required: send it in the X-Management-Token header"))
+                .andExpect(jsonPath("$.instance").value("/api/urls/aB3xY9"));
+    }
+
+    @Test
+    void deleteWithWrongTokenReturns403Problem() throws Exception {
+        doThrow(ManagementTokenRejectedException.wrongToken()).when(urlService).deleteShortUrl("aB3xY9", "wrong");
+
+        mockMvc.perform(delete("/api/urls/aB3xY9").header("X-Management-Token", "wrong"))
+                .andExpect(status().isForbidden())
+                .andExpect(content().contentType(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.status").value(403))
+                .andExpect(jsonPath("$.detail").value("Management token does not match this link"));
     }
 
     @Test
     void deleteOfUnknownCodeReturns404Problem() throws Exception {
-        doThrow(new ShortUrlNotFoundException()).when(urlService).deleteShortUrl("nope00");
+        doThrow(new ShortUrlNotFoundException()).when(urlService).deleteShortUrl("nope00", TOKEN);
 
-        mockMvc.perform(delete("/api/urls/nope00"))
+        mockMvc.perform(delete("/api/urls/nope00").header("X-Management-Token", TOKEN))
                 .andExpect(status().isNotFound())
                 .andExpect(content().contentType(MediaType.APPLICATION_PROBLEM_JSON));
     }

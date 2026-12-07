@@ -6,10 +6,13 @@ import com.linksnap.linksnap.dto.UrlDetailsResponse;
 import com.linksnap.linksnap.dto.UrlResponse;
 import com.linksnap.linksnap.entity.ShortUrl;
 import com.linksnap.linksnap.exception.InvalidUrlException;
+import com.linksnap.linksnap.exception.ManagementTokenRejectedException;
+import com.linksnap.linksnap.exception.ManagementTokenRequiredException;
 import com.linksnap.linksnap.exception.ShortUrlExpiredException;
 import com.linksnap.linksnap.exception.ShortUrlNotFoundException;
 import com.linksnap.linksnap.repository.UrlRepository;
 
+import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.dao.DataIntegrityViolationException;
@@ -57,6 +60,9 @@ public class UrlService {
      * database's unique index: on a collision the insert fails and is retried with
      * a new code. This avoids the race of check-then-insert.
      *
+     * <p>A new management token is generated for the link. Only its hash is stored;
+     * the token itself is in the response and cannot be retrieved again.
+     *
      * <p>Intentionally not {@code @Transactional}: each {@code saveAndFlush} runs in
      * its own transaction, so a failed insert does not poison the retry.
      */
@@ -68,17 +74,22 @@ public class UrlService {
 
         Instant createdAt = now();
 
+        String managementToken = ManagementTokens.generate();
+        String managementTokenHash = ManagementTokens.hash(managementToken);
+
         for (int attempt = 1; attempt <= MAX_CODE_ATTEMPTS; attempt++) {
             try {
-                ShortUrl savedUrl = urlRepository.saveAndFlush(
-                        new ShortUrl(originalUrl, generateRandomCode(), createdAt)
-                );
+                ShortUrl shortUrl = new ShortUrl(originalUrl, generateRandomCode(), createdAt);
+                shortUrl.setManagementTokenHash(managementTokenHash);
+
+                ShortUrl savedUrl = urlRepository.saveAndFlush(shortUrl);
 
                 return new UrlResponse(
                         savedUrl.getOriginalUrl(),
                         appProperties.shortUrlFor(savedUrl.getShortCode()),
                         savedUrl.getShortCode(),
-                        savedUrl.getCreatedAt()
+                        savedUrl.getCreatedAt(),
+                        managementToken
                 );
 
             } catch (DataIntegrityViolationException exception) {
@@ -133,10 +144,31 @@ public class UrlService {
         );
     }
 
+    /**
+     * Deletes a link if the caller presents its management token.
+     *
+     * @throws ManagementTokenRequiredException if no token was sent (checked first, before
+     *                                          the link is looked up)
+     * @throws ShortUrlNotFoundException        if the link does not exist
+     * @throws ManagementTokenRejectedException if the token is wrong, or the link has no token
+     */
     @Transactional
-    public void deleteShortUrl(String shortCode) {
+    public void deleteShortUrl(String shortCode, @Nullable String managementToken) {
 
-        urlRepository.delete(findShortUrl(shortCode));
+        if (managementToken == null || managementToken.isBlank()) {
+            throw new ManagementTokenRequiredException();
+        }
+
+        ShortUrl shortUrl = findShortUrl(shortCode);
+
+        if (shortUrl.getManagementTokenHash() == null) {
+            throw ManagementTokenRejectedException.linkHasNoToken();
+        }
+        if (!ManagementTokens.matches(managementToken, shortUrl.getManagementTokenHash())) {
+            throw ManagementTokenRejectedException.wrongToken();
+        }
+
+        urlRepository.delete(shortUrl);
     }
 
     private ShortUrl findShortUrl(String shortCode) {

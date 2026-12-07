@@ -6,6 +6,7 @@ import static org.assertj.core.api.Assertions.within;
 import com.jayway.jsonpath.JsonPath;
 import com.linksnap.linksnap.entity.ShortUrl;
 import com.linksnap.linksnap.repository.UrlRepository;
+import com.linksnap.linksnap.service.ManagementTokens;
 import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
@@ -15,6 +16,7 @@ import java.time.temporal.ChronoUnit;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.web.server.LocalServerPort;
+import org.springframework.jdbc.core.JdbcTemplate;
 
 /**
  * End-to-end API behaviour over real HTTP against the Testcontainers PostgreSQL.
@@ -31,6 +33,9 @@ class UrlApiIntegrationTest {
 
     @Autowired
     private UrlRepository urlRepository;
+
+    @Autowired
+    private JdbcTemplate jdbcTemplate;
 
     @Test
     void createRedirectInspectAndDelete() throws Exception {
@@ -55,7 +60,8 @@ class UrlApiIntegrationTest {
         assertThat(JsonPath.<String>read(details.body(), "$.createdAt"))
                 .isEqualTo(JsonPath.<String>read(created.body(), "$.createdAt"));
 
-        HttpResponse<String> deleted = send("DELETE", "/api/urls/" + code, null);
+        String token = JsonPath.read(created.body(), "$.managementToken");
+        HttpResponse<String> deleted = sendWithToken("DELETE", "/api/urls/" + code, token);
         assertThat(deleted.statusCode()).isEqualTo(204);
 
         HttpResponse<String> afterDelete = send("GET", "/" + code, null);
@@ -63,6 +69,56 @@ class UrlApiIntegrationTest {
         assertThat(afterDelete.headers().firstValue("Content-Type")).hasValue("application/problem+json");
         assertThat(JsonPath.<String>read(afterDelete.body(), "$.detail")).isEqualTo("Short URL not found");
         assertThat(JsonPath.<String>read(afterDelete.body(), "$.instance")).isEqualTo("/" + code);
+    }
+
+    @Test
+    void managementTokenIsReturnedOnceAndOnlyItsHashIsStored() throws Exception {
+        HttpResponse<String> created = send("POST", "/api/urls", "{\"originalUrl\":\"https://example.com/tok\"}");
+        String code = JsonPath.read(created.body(), "$.shortCode");
+        String token = JsonPath.read(created.body(), "$.managementToken");
+
+        assertThat(created.headers().firstValue("Cache-Control")).hasValue("no-store");
+        assertThat(token).matches("[A-Za-z0-9_-]{43}");
+        assertThat(urlRepository.findByShortCode(code).orElseThrow().getManagementTokenHash())
+                .isEqualTo(ManagementTokens.hash(token));
+        String storedRow = jdbcTemplate.queryForObject(
+                "select row_to_json(s)::text from short_urls s where short_code = ?", String.class, code);
+        assertThat(storedRow).doesNotContain(token);
+
+        HttpResponse<String> details = send("GET", "/api/urls/" + code, null);
+        assertThat(details.body()).doesNotContain(token).doesNotContain("managementToken");
+    }
+
+    @Test
+    void deleteRequiresTheLinksOwnToken() throws Exception {
+        String code = JsonPath.read(
+                send("POST", "/api/urls", "{\"originalUrl\":\"https://example.com/mine\"}").body(), "$.shortCode");
+        String otherLinksToken = JsonPath.read(
+                send("POST", "/api/urls", "{\"originalUrl\":\"https://example.com/other\"}").body(), "$.managementToken");
+
+        HttpResponse<String> withoutToken = send("DELETE", "/api/urls/" + code, null);
+        assertThat(withoutToken.statusCode()).isEqualTo(401);
+        assertThat(withoutToken.headers().firstValue("Content-Type")).hasValue("application/problem+json");
+        assertThat(JsonPath.<String>read(withoutToken.body(), "$.detail"))
+                .isEqualTo("Management token required: send it in the X-Management-Token header");
+
+        HttpResponse<String> wrongToken = sendWithToken("DELETE", "/api/urls/" + code, otherLinksToken);
+        assertThat(wrongToken.statusCode()).isEqualTo(403);
+        assertThat(JsonPath.<String>read(wrongToken.body(), "$.detail"))
+                .isEqualTo("Management token does not match this link");
+
+        assertThat(urlRepository.findByShortCode(code)).isPresent();
+    }
+
+    @Test
+    void linkCreatedBeforeTokensExistedCannotBeDeleted() throws Exception {
+        urlRepository.save(new ShortUrl("https://example.com/legacy", "leg001", Instant.now()));
+
+        HttpResponse<String> response = sendWithToken("DELETE", "/api/urls/leg001", ManagementTokens.generate());
+
+        assertThat(response.statusCode()).isEqualTo(403);
+        assertThat(JsonPath.<String>read(response.body(), "$.detail")).contains("without a management token");
+        assertThat(urlRepository.findByShortCode("leg001")).isPresent();
     }
 
     @Test
@@ -110,6 +166,14 @@ class UrlApiIntegrationTest {
         assertThat(JsonPath.<String>read(response.body(), "$.errors[0].field")).isEqualTo("originalUrl");
         assertThat(JsonPath.<String>read(response.body(), "$.errors[0].message"))
                 .isEqualTo("Invalid URL. Provide a valid HTTP or HTTPS URL.");
+    }
+
+    private HttpResponse<String> sendWithToken(String method, String path, String token) throws Exception {
+        HttpRequest request = HttpRequest.newBuilder(URI.create("http://localhost:" + port + path))
+                .header("X-Management-Token", token)
+                .method(method, HttpRequest.BodyPublishers.noBody())
+                .build();
+        return httpClient.send(request, HttpResponse.BodyHandlers.ofString());
     }
 
     private HttpResponse<String> send(String method, String path, String jsonBody) throws Exception {

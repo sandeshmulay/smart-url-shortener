@@ -15,6 +15,8 @@ import com.linksnap.linksnap.dto.UrlDetailsResponse;
 import com.linksnap.linksnap.dto.UrlResponse;
 import com.linksnap.linksnap.entity.ShortUrl;
 import com.linksnap.linksnap.exception.InvalidUrlException;
+import com.linksnap.linksnap.exception.ManagementTokenRejectedException;
+import com.linksnap.linksnap.exception.ManagementTokenRequiredException;
 import com.linksnap.linksnap.exception.ShortUrlExpiredException;
 import com.linksnap.linksnap.exception.ShortUrlNotFoundException;
 import com.linksnap.linksnap.repository.UrlRepository;
@@ -29,6 +31,7 @@ import org.junit.jupiter.api.Nested;
 import org.junit.jupiter.api.Test;
 import org.junit.jupiter.api.extension.ExtendWith;
 import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.NullAndEmptySource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
 import org.mockito.Mock;
@@ -67,6 +70,44 @@ class UrlServiceTest {
             assertThat(response.shortUrl()).isEqualTo("https://lnk.test/" + response.shortCode());
             assertThat(response.originalUrl()).isEqualTo(TARGET);
             assertThat(response.createdAt()).isEqualTo(NOW);
+        }
+
+        @Test
+        void returnsAManagementTokenAndStoresOnlyItsHash() {
+            when(urlRepository.saveAndFlush(any(ShortUrl.class))).thenAnswer(invocation -> invocation.getArgument(0));
+
+            UrlResponse response = urlService.createShortUrl(new CreateUrlRequest(TARGET));
+
+            ArgumentCaptor<ShortUrl> saved = ArgumentCaptor.forClass(ShortUrl.class);
+            verify(urlRepository).saveAndFlush(saved.capture());
+            assertThat(response.managementToken()).matches("[A-Za-z0-9_-]{43}");
+            assertThat(saved.getValue().getManagementTokenHash())
+                    .isEqualTo(ManagementTokens.hash(response.managementToken()))
+                    .isNotEqualTo(response.managementToken());
+        }
+
+        @Test
+        void everyLinkGetsADifferentToken() {
+            when(urlRepository.saveAndFlush(any(ShortUrl.class))).thenAnswer(invocation -> invocation.getArgument(0));
+
+            UrlResponse first = urlService.createShortUrl(new CreateUrlRequest(TARGET));
+            UrlResponse second = urlService.createShortUrl(new CreateUrlRequest(TARGET));
+
+            assertThat(first.managementToken()).isNotEqualTo(second.managementToken());
+        }
+
+        @Test
+        void keepsTheSameTokenAcrossShortCodeRetries() {
+            when(urlRepository.saveAndFlush(any(ShortUrl.class)))
+                    .thenThrow(uniqueViolation())
+                    .thenAnswer(invocation -> invocation.getArgument(0));
+
+            UrlResponse response = urlService.createShortUrl(new CreateUrlRequest(TARGET));
+
+            ArgumentCaptor<ShortUrl> saved = ArgumentCaptor.forClass(ShortUrl.class);
+            verify(urlRepository, times(2)).saveAndFlush(saved.capture());
+            assertThat(saved.getAllValues()).extracting(ShortUrl::getManagementTokenHash)
+                    .containsOnly(ManagementTokens.hash(response.managementToken()));
         }
 
         @Test
@@ -214,23 +255,69 @@ class UrlServiceTest {
     @Nested
     class Delete {
 
+        private final String token = ManagementTokens.generate();
+
         @Test
-        void deletesExistingLink() {
-            ShortUrl link = link("abc123", null);
+        void deletesLinkWhenTheTokenMatches() {
+            ShortUrl link = linkWithToken("abc123", token);
             when(urlRepository.findByShortCode("abc123")).thenReturn(Optional.of(link));
 
-            urlService.deleteShortUrl("abc123");
+            urlService.deleteShortUrl("abc123", token);
 
             verify(urlRepository).delete(link);
+        }
+
+        @ParameterizedTest
+        @NullAndEmptySource
+        @ValueSource(strings = {" ", "\t"})
+        void missingTokenIsRequiredBeforeTheLinkIsLookedUp(String missingToken) {
+            assertThatThrownBy(() -> urlService.deleteShortUrl("abc123", missingToken))
+                    .isInstanceOf(ManagementTokenRequiredException.class);
+            verifyNoInteractions(urlRepository);
+        }
+
+        @Test
+        void wrongTokenIsRejected() {
+            when(urlRepository.findByShortCode("abc123")).thenReturn(Optional.of(linkWithToken("abc123", token)));
+
+            assertThatThrownBy(() -> urlService.deleteShortUrl("abc123", ManagementTokens.generate()))
+                    .isInstanceOf(ManagementTokenRejectedException.class)
+                    .hasMessage("Management token does not match this link");
+            verify(urlRepository, never()).delete(any());
+        }
+
+        @Test
+        void storedHashIsNotAcceptedAsTheToken() {
+            when(urlRepository.findByShortCode("abc123")).thenReturn(Optional.of(linkWithToken("abc123", token)));
+
+            assertThatThrownBy(() -> urlService.deleteShortUrl("abc123", ManagementTokens.hash(token)))
+                    .isInstanceOf(ManagementTokenRejectedException.class);
+            verify(urlRepository, never()).delete(any());
+        }
+
+        @Test
+        void linkWithoutATokenCannotBeDeleted() {
+            when(urlRepository.findByShortCode("old123")).thenReturn(Optional.of(link("old123", null)));
+
+            assertThatThrownBy(() -> urlService.deleteShortUrl("old123", token))
+                    .isInstanceOf(ManagementTokenRejectedException.class)
+                    .hasMessageContaining("without a management token");
+            verify(urlRepository, never()).delete(any());
         }
 
         @Test
         void unknownCodeIsNotFound() {
             when(urlRepository.findByShortCode("nope00")).thenReturn(Optional.empty());
 
-            assertThatThrownBy(() -> urlService.deleteShortUrl("nope00"))
+            assertThatThrownBy(() -> urlService.deleteShortUrl("nope00", token))
                     .isInstanceOf(ShortUrlNotFoundException.class);
             verify(urlRepository, never()).delete(any());
+        }
+
+        private static ShortUrl linkWithToken(String code, String token) {
+            ShortUrl link = link(code, null);
+            link.setManagementTokenHash(ManagementTokens.hash(token));
+            return link;
         }
     }
 

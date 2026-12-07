@@ -19,6 +19,9 @@ class FlywayMigrationIntegrationTest {
 
     private static final String LEGACY_SCHEMA = "legacy_baseline";
 
+    /** Every migration in src/main/resources/db/migration, in order. Add new versions here. */
+    private static final List<String> ALL_VERSIONS = List.of("1", "2", "3");
+
     @Autowired
     private DataSource dataSource;
 
@@ -30,7 +33,7 @@ class FlywayMigrationIntegrationTest {
                 "select version from flyway_schema_history where type = 'SQL' and success order by installed_rank",
                 String.class);
 
-        assertThat(applied).containsExactly("1", "2");
+        assertThat(applied).containsExactlyElementsOf(ALL_VERSIONS);
         assertThat(timestampColumnTypes(jdbc, "public"))
                 .containsOnly("timestamp with time zone");
     }
@@ -68,10 +71,16 @@ class FlywayMigrationIntegrationTest {
                 .load();
         MigrateResult result = flyway.migrate();
 
-        // V1 is skipped (baselined), V2 runs
-        assertThat(result.migrationsExecuted).isEqualTo(1);
-        assertThat(result.targetSchemaVersion).isEqualTo("2");
+        // V1 is skipped (baselined), every later migration runs
+        assertThat(result.migrations).extracting(migration -> migration.version)
+                .containsExactlyElementsOf(ALL_VERSIONS.subList(1, ALL_VERSIONS.size()));
+        assertThat(result.targetSchemaVersion).isEqualTo(ALL_VERSIONS.getLast());
         assertThat(timestampColumnTypes(jdbc, LEGACY_SCHEMA)).containsOnly("timestamp with time zone");
+
+        // Links from before management tokens have none, so they cannot be deleted via the API
+        assertThat(jdbc.queryForObject(
+                "select management_token_hash from legacy_baseline.short_urls where short_code = 'legacy'", String.class))
+                .isNull();
 
         // The legacy value was a wall-clock time in the JVM's zone (the driver uses it as the
         // session zone); after V2 it must be the same moment, now stored as an instant.

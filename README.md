@@ -80,7 +80,7 @@ The API starts at `http://localhost:8080`.
 | POST   | `/api/urls`              | Create a short URL                   | `201 Created`    |
 | GET    | `/{shortCode}`           | Redirect to the original URL         | `302 Found`      |
 | GET    | `/api/urls/{shortCode}`  | Get details for a short URL          | `200 OK`         |
-| DELETE | `/api/urls/{shortCode}`  | Delete a short URL                   | `204 No Content` |
+| DELETE | `/api/urls/{shortCode}`  | Delete a short URL (needs its management token) | `204 No Content` |
 
 ### Create a short URL
 
@@ -97,9 +97,25 @@ Response:
   "originalUrl": "https://example.com/some/long/path",
   "shortUrl": "http://localhost:8080/aB3xY9",
   "shortCode": "aB3xY9",
-  "createdAt": "2026-01-01T10:00:00"
+  "createdAt": "2026-01-01T10:00:00Z",
+  "managementToken": "q9V1nX0yLk3hJt8RwZ2mB5cE7pA4sD6fG1uI0oP2rTw"
 }
 ```
+
+`managementToken` is the only way to delete the link. It is returned **once**, in this
+response (sent with `Cache-Control: no-store`): the server stores only a SHA-256 hash of it
+and cannot show it again. Keep it somewhere safe.
+
+### Delete a short URL
+
+```bash
+curl -X DELETE http://localhost:8080/api/urls/aB3xY9 \
+  -H "X-Management-Token: q9V1nX0yLk3hJt8RwZ2mB5cE7pA4sD6fG1uI0oP2rTw"
+```
+
+Returns `204 No Content`. Without the header the response is `401`; with a wrong token it
+is `403`. Links created before management tokens were introduced have no token and cannot
+be deleted through the API.
 
 ### Get short URL details
 
@@ -126,6 +142,8 @@ Response:
 | Status            | When                                                        |
 |-------------------|-------------------------------------------------------------|
 | `400 Bad Request` | The URL is missing, too long, or not a valid HTTP/HTTPS URL |
+| `401 Unauthorized`| `DELETE` without the `X-Management-Token` header            |
+| `403 Forbidden`   | `DELETE` with a wrong token, or for a link that has no token |
 | `404 Not Found`   | The short code does not exist                               |
 | `410 Gone`        | The short URL has expired                                   |
 
