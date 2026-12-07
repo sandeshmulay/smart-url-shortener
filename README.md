@@ -1,15 +1,20 @@
-# Smart URL Shortener
+# LinkSnap
 
-A REST API for shortening URLs, built with Spring Boot and PostgreSQL. It generates short codes, redirects to the original URL, counts clicks, and lets you look up or delete short links.
+LinkSnap is a URL shortener REST API built with Spring Boot and PostgreSQL. It turns long URLs
+into short links (a random code or a custom alias), redirects visitors, counts clicks, and lets
+whoever created a link delete it with a secret management token.
 
 ## Features
 
-- Create short URLs with a random 6-character alphanumeric code (generated with `SecureRandom`)
-- Redirect from a short code to the original URL (HTTP 302)
-- Click counting on every redirect
-- Expired links return HTTP 410 Gone
-- Look up details for a short URL (original URL, created time, expiry, click count)
-- Delete short URLs
+- Short links with a random 6-character alphanumeric code (generated with `SecureRandom`) or a
+  [custom alias](#custom-alias) of your choice
+- Redirect from a short code to the original URL (HTTP 302). `HEAD` requests get the same answer
+  but are not counted as clicks
+- Click counting, done atomically in the database so concurrent visits are never lost
+- Optional [expiry](#expiry): expired links return HTTP 410 Gone
+- A per-link [management token](#management-token), returned once on creation and required to
+  delete the link; only its SHA-256 hash is stored
+- A per-IP [rate limit](#rate-limit) on link creation (HTTP 429 with `Retry-After`)
 - Input validation: absolute `http://` or `https://` URLs (scheme in any case) with a valid host, at most 2048 characters.
   Characters people paste but URLs do not allow (spaces, `|`, `{ }`, non-ASCII letters, ...) are percent-encoded the
   way browsers encode them, and the normalized URL is what is stored and returned
@@ -17,26 +22,30 @@ A REST API for shortening URLs, built with Spring Boot and PostgreSQL. It genera
   such as `127.0.0.1`, `10.x`, `192.168.x`, `169.254.169.254`, `::1`), to `localhost` and private network names
   (`intranet`, `*.local`, `*.internal`, ...), URLs with credentials (`user@host`) and links back to this shortener
   are refused with `400` and the reason in `errors[0].message`. Host names are not resolved through DNS
+- Every error is an [RFC 9457 problem details](#error-responses) response (`application/problem+json`)
+- The database schema is versioned with [Flyway](#database-migrations-flyway)
 
 ## Tech Stack
 
 - Java 21
 - Spring Boot 4.2 (Web MVC, Data JPA, Validation)
-- PostgreSQL
-- Maven (wrapper included)
+- PostgreSQL, with Flyway migrations
+- JUnit 5, Mockito and Testcontainers for tests
+- Maven (wrapper included), GitHub Actions for CI
 
 ## Getting Started
 
 ### Prerequisites
 
-- Java 21 or later
-- PostgreSQL running locally
+- JDK 21 or later
+- PostgreSQL, to run the application locally
+- Docker, to run the tests (see [Running the tests](#running-the-tests))
 
 ### 1. Clone the repository
 
 ```bash
-git clone https://github.com/sandeshmulay/smart-url-shortener.git
-cd smart-url-shortener
+git clone https://github.com/sandeshmulay/smart-url-shortener.git linksnap
+cd linksnap
 ```
 
 ### 2. Create the database
@@ -45,7 +54,8 @@ cd smart-url-shortener
 CREATE DATABASE linksnap_db;
 ```
 
-The `short_urls` table is created automatically by Hibernate on startup (`spring.jpa.hibernate.ddl-auto=update`).
+Create only the empty database: Flyway creates and updates the tables when the application
+starts (see [Database migrations](#database-migrations-flyway)).
 
 ### 3. Configure environment variables
 
@@ -61,9 +71,19 @@ Then open `.env` and fill in your local database username and password:
 DB_URL=jdbc:postgresql://localhost:5432/linksnap_db
 DB_USERNAME=your_db_username
 DB_PASSWORD=your_db_password
+APP_BASE_URL=http://localhost:8080
 ```
 
-`.env` is listed in `.gitignore`, so your credentials stay out of version control. `DB_URL` is optional and defaults to `jdbc:postgresql://localhost:5432/linksnap_db`.
+| Variable                 | Required                                         | Meaning                                                      |
+|--------------------------|--------------------------------------------------|--------------------------------------------------------------|
+| `APP_BASE_URL`           | Yes (the `dev` profile defaults to `http://localhost:8080`) | Public base URL of the short links; see [below](#app_base_url) |
+| `DB_URL`                 | Yes (the `dev` profile defaults to `jdbc:postgresql://localhost:5432/linksnap_db`) | JDBC URL of the PostgreSQL database |
+| `DB_USERNAME`            | Yes                                              | Database user                                                |
+| `DB_PASSWORD`            | Yes                                              | Database password                                            |
+| `SPRING_PROFILES_ACTIVE` | No                                               | `dev` or `prod`; see [Profiles](#profiles)                   |
+
+`.env` is read from the working directory and is listed in `.gitignore`, so your credentials
+stay out of version control. Real environment variables take precedence over `.env`.
 
 ### 4. Run the application
 
@@ -77,16 +97,100 @@ On Windows:
 mvnw.cmd spring-boot:run
 ```
 
-The API starts at `http://localhost:8080`.
+This uses the `dev` profile. The API starts at `http://localhost:8080`.
+
+### APP_BASE_URL
+
+`APP_BASE_URL` (property `app.base-url`) is the public address of the short links: a short code
+is appended to it to build `shortUrl` in the responses, for example `https://lnk.example.com`
+gives `https://lnk.example.com/aB3xY9`. It must be an `http://` or `https://` URL with a host
+name; a trailing slash is ignored. Links that point to this host are refused, so the shortener
+cannot be used to build redirect loops. In production, set it to the domain your users see,
+not to the server's internal address.
+
+## Profiles
+
+| Profile | Activated by                                    | Behaviour |
+|---------|-------------------------------------------------|-----------|
+| `dev`   | `./mvnw spring-boot:run` (set in `pom.xml`)     | Local defaults for `APP_BASE_URL` and `DB_URL`, SQL logging, and adoption of a database that Hibernate created before Flyway was added |
+| `prod`  | `SPRING_PROFILES_ACTIVE=prod`                   | No defaults: `APP_BASE_URL`, `DB_URL`, `DB_USERNAME` and `DB_PASSWORD` must be set. SQL is never logged (it can contain user URLs), fallback error pages show no stack traces or messages, and an unknown existing schema is never adopted |
+| none    | e.g. `java -jar` without `SPRING_PROFILES_ACTIVE` | Shared settings only. They have no localhost fallbacks either, so the application refuses to start until every required value is set (in the environment or `.env`) |
+
+To run the packaged application:
+
+```bash
+./mvnw clean package
+SPRING_PROFILES_ACTIVE=prod \
+APP_BASE_URL=https://lnk.example.com \
+DB_URL=jdbc:postgresql://db.example.com:5432/linksnap_db \
+DB_USERNAME=linksnap DB_PASSWORD=change-me \
+java -jar target/linksnap-0.0.1-SNAPSHOT.jar
+```
+
+`./mvnw clean package` runs the tests too, so it needs Docker; add `-DskipTests` to skip them.
+
+## Configuration
+
+Settings that are not secrets live in `src/main/resources/application.properties` and can be
+overridden like any Spring Boot property, for example with an environment variable: upper
+case, dots replaced by `_` and dashes removed (`APP_RATELIMIT_CREATELINKS_CAPACITY=20`).
+
+| Property                                         | Default    | Meaning |
+|--------------------------------------------------|------------|---------|
+| `app.base-url`                                   | `${APP_BASE_URL}` | Public base URL of the short links |
+| `app.rate-limit.create-links.enabled`            | `true`     | Whether link creation is rate-limited |
+| `app.rate-limit.create-links.capacity`           | `10`       | Links a client may create at once |
+| `app.rate-limit.create-links.refill-period`      | `1m`       | Time in which that allowance refills, continuously |
+| `app.rate-limit.create-links.max-tracked-clients`| `100000`   | Clients tracked in memory at once; beyond it new clients get `429` until idle ones expire |
+
+## Database migrations (Flyway)
+
+The schema belongs to Flyway. The SQL scripts in `src/main/resources/db/migration` run in
+version order when the application starts, and each one that has run is recorded in the
+`flyway_schema_history` table, so it never runs twice. Hibernate only validates
+(`spring.jpa.hibernate.ddl-auto=validate`): if the entities and the tables disagree, the
+application refuses to start instead of changing the schema.
+
+| Migration                                 | Change |
+|-------------------------------------------|--------|
+| `V1__create_short_urls.sql`               | The `short_urls` table |
+| `V2__use_timestamptz.sql`                 | Timestamps stored as `timestamptz` (absolute instants) |
+| `V3__add_management_token_hash.sql`       | `management_token_hash` column |
+| `V4__widen_short_code_for_aliases.sql`    | `short_code` widened to 30 characters for custom aliases |
+
+To change the schema, add a new file with the next version number, such as
+`V5__add_something.sql`. Never edit a migration that has already run anywhere: Flyway checks
+their checksums and refuses to start if one has changed.
+
+A database created by Hibernate before Flyway was introduced already has the V1 tables. The
+`dev` profile sets `spring.flyway.baseline-on-migrate=true`, so Flyway records such a database
+as being at V1 and applies only the later migrations. The `prod` profile never does this.
+
+## Running the tests
+
+```bash
+./mvnw clean verify
+```
+
+**Docker must be running.** The integration tests start a throwaway PostgreSQL container
+(`postgres:18-alpine`) with Testcontainers, run the Flyway migrations against it, and remove it
+afterwards. Tests never touch the database in your `.env`:
+`src/test/resources/config/application.properties` points the datasource at an unreachable
+address that only the container connection overrides, so a test that does not use the
+container fails instead of reaching your data.
+
+GitHub Actions runs the same build on every push to `main` and on every pull request
+(`.github/workflows/ci.yml`).
 
 ## API Endpoints
 
-| Method | Endpoint                 | Description                          | Success response |
-|--------|--------------------------|--------------------------------------|------------------|
-| POST   | `/api/urls`              | Create a short URL                   | `201 Created`    |
-| GET    | `/{shortCode}`           | Redirect to the original URL         | `302 Found`      |
-| GET    | `/api/urls/{shortCode}`  | Get details for a short URL          | `200 OK`         |
-| DELETE | `/api/urls/{shortCode}`  | Delete a short URL (needs its management token) | `204 No Content` |
+| Method | Endpoint                 | Description                                         | Success response |
+|--------|--------------------------|-----------------------------------------------------|------------------|
+| POST   | `/api/urls`              | Create a short URL                                  | `201 Created`    |
+| GET    | `/{shortCode}`           | Redirect to the original URL and count the click    | `302 Found`      |
+| HEAD   | `/{shortCode}`           | Same status and `Location` as `GET`, not counted     | `302 Found`      |
+| GET    | `/api/urls/{shortCode}`  | Get details for a short URL                         | `200 OK`         |
+| DELETE | `/api/urls/{shortCode}`  | Delete a short URL (needs its management token)     | `204 No Content` |
 
 ### Create a short URL
 
@@ -96,7 +200,7 @@ curl -X POST http://localhost:8080/api/urls \
   -d '{"originalUrl": "https://example.com/some/long/path"}'
 ```
 
-Response:
+Response (`201 Created`):
 
 ```json
 {
@@ -109,9 +213,22 @@ Response:
 }
 ```
 
-`managementToken` is the only way to delete the link. It is returned **once**, in this
+| Field            | Type     | Required | Meaning |
+|------------------|----------|----------|---------|
+| `originalUrl`    | string   | Yes      | The destination |
+| `customAlias`    | string   | No       | Short code of your choice; see [Custom alias](#custom-alias) |
+| `expiresAt`      | string   | No       | When the link stops working; see [Expiry](#expiry) |
+
+Timestamps are ISO-8601 in UTC.
+
+### Management token
+
+`managementToken` is the only way to delete the link. It is returned **once**, in the create
 response (sent with `Cache-Control: no-store`): the server stores only a SHA-256 hash of it
-and cannot show it again. Keep it somewhere safe.
+and cannot show it again. Keep it somewhere safe. Send it in the `X-Management-Token` header.
+
+Links created before management tokens were introduced have no token and cannot be deleted
+through the API.
 
 ### Custom alias
 
@@ -134,7 +251,8 @@ is already taken is a `409 Conflict`.
 Add an optional `expiresAt` to make the link stop working at a given moment. It must be an
 ISO-8601 date-time **with an offset** (`Z` or `+05:30`), in the future, and no later than
 `9999-12-31T23:59:59Z`. It is returned (in UTC) in the create and details responses, and is
-`null` for links that never expire. After it, the short link returns `410 Gone`.
+`null` for links that never expire. After it, the short link returns `410 Gone`. An invalid
+value is a `400` with `errors[0].field` = `expiresAt`.
 
 ```bash
 curl -X POST http://localhost:8080/api/urls \
@@ -149,9 +267,8 @@ curl -X DELETE http://localhost:8080/api/urls/aB3xY9 \
   -H "X-Management-Token: q9V1nX0yLk3hJt8RwZ2mB5cE7pA4sD6fG1uI0oP2rTw"
 ```
 
-Returns `204 No Content`. Without the header the response is `401`; with a wrong token it
-is `403`. Links created before management tokens were introduced have no token and cannot
-be deleted through the API.
+Returns `204 No Content`. Without the header the response is `401`; with a wrong token, or for
+a link that has no token, it is `403`.
 
 ### Get short URL details
 
@@ -167,7 +284,7 @@ Response:
   "originalUrl": "https://example.com/some/long/path",
   "shortCode": "aB3xY9",
   "shortUrl": "http://localhost:8080/aB3xY9",
-  "createdAt": "2026-01-01T10:00:00",
+  "createdAt": "2026-01-01T10:00:00Z",
   "expiresAt": null,
   "clickCount": 3
 }
@@ -178,7 +295,8 @@ Response:
 Link creation (`POST /api/urls`) is limited per client IP address (per /64 network for
 IPv6): by default 10 links at once, refilling at 10 per minute. Over the limit the API
 answers `429 Too Many Requests` with a `Retry-After` header (seconds). Invalid requests
-count too. Configure it with `app.rate-limit.create-links.*` in `application.properties`.
+count too. Configure it with `app.rate-limit.create-links.*` (see
+[Configuration](#configuration)). Redirects, details and deletes are not limited.
 
 The limit is kept in memory, per application instance.
 
@@ -191,25 +309,69 @@ leave the setting unset.
 
 ### Error responses
 
-| Status            | When                                                        |
-|-------------------|-------------------------------------------------------------|
-| `400 Bad Request` | A field is invalid: the URL (missing, malformed, unsafe destination), `customAlias` or `expiresAt`; `errors[]` names the field and the reason |
-| `401 Unauthorized`| `DELETE` without the `X-Management-Token` header            |
-| `403 Forbidden`   | `DELETE` with a wrong token, or for a link that has no token |
-| `404 Not Found`   | The short code does not exist                               |
-| `409 Conflict`    | The requested `customAlias` is already taken                |
-| `410 Gone`        | The short URL has expired                                   |
+Every error, including unknown paths, unsupported methods and malformed JSON, is returned as
+[RFC 9457](https://www.rfc-editor.org/rfc/rfc9457) problem details with the content type
+`application/problem+json`:
+
+```json
+{
+  "title": "Not Found",
+  "status": 404,
+  "detail": "Short URL not found",
+  "instance": "/aB3xY9"
+}
+```
+
+`title` is the HTTP status text, `detail` explains this occurrence, and `instance` is the
+request path. `type` is omitted, which RFC 9457 defines as `about:blank`: the status code
+itself says what kind of problem it is.
+
+When request fields are invalid, the response is a `400` with `detail` set to
+`Request validation failed` and an `errors` array, one entry per invalid field:
+
+```json
+{
+  "title": "Bad Request",
+  "status": 400,
+  "detail": "Request validation failed",
+  "instance": "/api/urls",
+  "errors": [
+    { "field": "originalUrl", "message": "URL must start with http:// or https://" }
+  ]
+}
+```
+
+Unexpected server errors are a `500` with the generic detail `An unexpected error occurred`;
+the cause is logged on the server and never sent to the client.
+
+| Status                  | When                                                        |
+|-------------------------|-------------------------------------------------------------|
+| `400 Bad Request`       | A field is invalid: the URL (missing, malformed, unsafe destination), `customAlias` or `expiresAt`; `errors[]` names the field and the reason. Also malformed JSON (without `errors`) |
+| `401 Unauthorized`      | `DELETE` without the `X-Management-Token` header            |
+| `403 Forbidden`         | `DELETE` with a wrong token, or for a link that has no token |
+| `404 Not Found`         | The short code (or the path) does not exist                 |
+| `405 Method Not Allowed`| The path exists but not with this HTTP method               |
+| `409 Conflict`          | The requested `customAlias` is already taken                |
+| `410 Gone`              | The short URL has expired                                   |
+| `415 Unsupported Media Type` | `POST /api/urls` with a body that is not JSON          |
 | `429 Too Many Requests` | Too many links created from your address; see `Retry-After` |
+| `500 Internal Server Error` | An unexpected error                                     |
 
 ## Project Structure
 
 ```
 src/main/java/com/linksnap/linksnap/
+├── config/       # Typed settings (app.*), clock, MVC setup
 ├── controller/   # REST endpoints (UrlController)
 ├── dto/          # Request and response records
 ├── entity/       # JPA entity (ShortUrl)
+├── exception/    # Domain exceptions and the RFC 9457 error handler
+├── ratelimit/    # Per-IP token-bucket limit on link creation
 ├── repository/   # Spring Data repository (UrlRepository)
-└── service/      # Business logic (UrlService)
+└── service/      # Business logic: links, URL rules, aliases, expiry, tokens
+src/main/resources/
+├── application*.properties   # Shared, dev and prod settings
+└── db/migration/             # Flyway migrations
 ```
 
 ## Author
