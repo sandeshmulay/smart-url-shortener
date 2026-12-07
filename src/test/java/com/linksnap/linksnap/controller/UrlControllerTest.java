@@ -1,18 +1,27 @@
 package com.linksnap.linksnap.controller;
 
+import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.hasKey;
 import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.not;
-import static org.hamcrest.Matchers.containsString;
+import static org.hamcrest.Matchers.nullValue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.doThrow;
+import static org.mockito.Mockito.never;
+import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.when;
+import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.delete;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.get;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.head;
 import static org.springframework.test.web.servlet.request.MockMvcRequestBuilders.post;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.content;
+import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.header;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.linksnap.linksnap.dto.CreateUrlRequest;
 import com.linksnap.linksnap.dto.UrlDetailsResponse;
+import com.linksnap.linksnap.dto.UrlResponse;
 import com.linksnap.linksnap.exception.InvalidUrlException;
 import com.linksnap.linksnap.exception.ShortUrlExpiredException;
 import com.linksnap.linksnap.exception.ShortUrlNotFoundException;
@@ -33,6 +42,78 @@ class UrlControllerTest {
 
     @MockitoBean
     private UrlService urlService;
+
+    // --- success paths ---
+
+    @Test
+    void createReturns201WithShortLink() throws Exception {
+        when(urlService.createShortUrl(new CreateUrlRequest("https://example.com/path"))).thenReturn(new UrlResponse(
+                "https://example.com/path", "https://lnk.test/aB3xY9", "aB3xY9", Instant.parse("2026-01-01T10:00:00Z")));
+
+        mockMvc.perform(postJson("{\"originalUrl\":\"https://example.com/path\"}"))
+                .andExpect(status().isCreated())
+                .andExpect(content().contentType(MediaType.APPLICATION_JSON))
+                .andExpect(jsonPath("$.originalUrl").value("https://example.com/path"))
+                .andExpect(jsonPath("$.shortUrl").value("https://lnk.test/aB3xY9"))
+                .andExpect(jsonPath("$.shortCode").value("aB3xY9"))
+                .andExpect(jsonPath("$.createdAt").value("2026-01-01T10:00:00Z"));
+    }
+
+    @Test
+    void getRedirectsWith302AndCountsTheClick() throws Exception {
+        when(urlService.resolveOriginalUrlAndCountClick("aB3xY9")).thenReturn("https://example.com/path?q=1");
+
+        mockMvc.perform(get("/aB3xY9"))
+                .andExpect(status().isFound())
+                .andExpect(header().string("Location", "https://example.com/path?q=1"));
+
+        verify(urlService, never()).resolveOriginalUrl(any());
+    }
+
+    @Test
+    void headRedirectsWith302WithoutCounting() throws Exception {
+        when(urlService.resolveOriginalUrl("aB3xY9")).thenReturn("https://example.com/path");
+
+        mockMvc.perform(head("/aB3xY9"))
+                .andExpect(status().isFound())
+                .andExpect(header().string("Location", "https://example.com/path"));
+
+        verify(urlService, never()).resolveOriginalUrlAndCountClick(any());
+    }
+
+    @Test
+    void detailsReturn200WithAllFields() throws Exception {
+        when(urlService.getUrlDetails("aB3xY9")).thenReturn(new UrlDetailsResponse(
+                7L, "https://example.com", "aB3xY9", "https://lnk.test/aB3xY9",
+                Instant.parse("2026-01-01T10:00:00Z"), null, 3L));
+
+        mockMvc.perform(get("/api/urls/aB3xY9"))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.id").value(7))
+                .andExpect(jsonPath("$.originalUrl").value("https://example.com"))
+                .andExpect(jsonPath("$.shortCode").value("aB3xY9"))
+                .andExpect(jsonPath("$.shortUrl").value("https://lnk.test/aB3xY9"))
+                .andExpect(jsonPath("$", hasKey("expiresAt")))
+                .andExpect(jsonPath("$.expiresAt").value(nullValue()))
+                .andExpect(jsonPath("$.clickCount").value(3));
+    }
+
+    @Test
+    void deleteReturns204() throws Exception {
+        mockMvc.perform(delete("/api/urls/aB3xY9"))
+                .andExpect(status().isNoContent());
+
+        verify(urlService).deleteShortUrl("aB3xY9");
+    }
+
+    @Test
+    void deleteOfUnknownCodeReturns404Problem() throws Exception {
+        doThrow(new ShortUrlNotFoundException()).when(urlService).deleteShortUrl("nope00");
+
+        mockMvc.perform(delete("/api/urls/nope00"))
+                .andExpect(status().isNotFound())
+                .andExpect(content().contentType(MediaType.APPLICATION_PROBLEM_JSON));
+    }
 
     // --- response format ---
 
