@@ -27,6 +27,9 @@
 		<maven.compiler.target>17</maven.compiler.target>
 		<maven.compiler.release>17</maven.compiler.release>
 		<project.build.sourceEncoding>UTF-8</project.build.sourceEncoding>
+		<!-- ./mvnw spring-boot:run uses the dev profile; a packaged jar gets no profile
+		     unless SPRING_PROFILES_ACTIVE is set. Override with -Dspring-boot.run.profiles=... -->
+		<spring-boot.run.profiles>dev</spring-boot.run.profiles>
 	</properties>
 
 	<!-- Dependencies -->
@@ -55,6 +58,16 @@
 			<groupId>org.postgresql</groupId>
 			<artifactId>postgresql</artifactId>
 			<scope>runtime</scope>
+		</dependency>
+
+		<!-- Flyway: versioned schema migrations in src/main/resources/db/migration -->
+		<dependency>
+			<groupId>org.springframework.boot</groupId>
+			<artifactId>spring-boot-starter-flyway</artifactId>
+		</dependency>
+		<dependency>
+			<groupId>org.flywaydb</groupId>
+			<artifactId>flyway-database-postgresql</artifactId>
 		</dependency>
 
 		<!-- Development Tools -->
