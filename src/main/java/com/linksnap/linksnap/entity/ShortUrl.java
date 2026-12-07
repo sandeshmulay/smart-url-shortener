@@ -1,7 +1,7 @@
 package com.linksnap.linksnap.entity;
 
 import jakarta.persistence.*;
-import java.time.LocalDateTime;
+import java.time.Instant;
 
 @Entity
 @Table(name = "short_urls")
@@ -14,24 +14,28 @@ public class ShortUrl {
     @Column(nullable = false, columnDefinition = "TEXT")
     private String originalUrl;
 
-    @Column(nullable = false, unique = true, length = 20)
+    @Column(nullable = false, unique = true, length = 30)
     private String shortCode;
 
     @Column(nullable = false)
-    private LocalDateTime createdAt;
+    private Instant createdAt;
 
-    private LocalDateTime expiresAt;
+    private Instant expiresAt;
 
     @Column(nullable = false)
     private Long clickCount = 0L;
 
-    public ShortUrl() {
+    /** SHA-256 of the link's management token; null for links created before tokens existed. */
+    @Column(length = 64)
+    private String managementTokenHash;
+
+    protected ShortUrl() {
     }
 
-    public ShortUrl(String originalUrl, String shortCode) {
+    public ShortUrl(String originalUrl, String shortCode, Instant createdAt) {
         this.originalUrl = originalUrl;
         this.shortCode = shortCode;
-        this.createdAt = LocalDateTime.now();
+        this.createdAt = createdAt;
         this.clickCount = 0L;
     }
 
@@ -55,16 +59,20 @@ public class ShortUrl {
         this.shortCode = shortCode;
     }
 
-    public LocalDateTime getCreatedAt() {
+    public Instant getCreatedAt() {
         return createdAt;
     }
 
-    public LocalDateTime getExpiresAt() {
+    public Instant getExpiresAt() {
         return expiresAt;
     }
 
-    public void setExpiresAt(LocalDateTime expiresAt) {
+    public void setExpiresAt(Instant expiresAt) {
         this.expiresAt = expiresAt;
+    }
+
+    public boolean isExpiredAt(Instant now) {
+        return expiresAt != null && expiresAt.isBefore(now);
     }
 
     public Long getClickCount() {
@@ -73,5 +81,13 @@ public class ShortUrl {
 
     public void setClickCount(Long clickCount) {
         this.clickCount = clickCount;
+    }
+
+    public String getManagementTokenHash() {
+        return managementTokenHash;
+    }
+
+    public void setManagementTokenHash(String managementTokenHash) {
+        this.managementTokenHash = managementTokenHash;
     }
 }

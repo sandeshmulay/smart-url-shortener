@@ -1,15 +1,14 @@
-
 package com.linksnap.linksnap.dto;
 
-import java.time.LocalDateTime;
+import java.time.Instant;
 
 public record UrlDetailsResponse(
         Long id,
         String originalUrl,
         String shortCode,
         String shortUrl,
-        LocalDateTime createdAt,
-        LocalDateTime expiresAt,
+        Instant createdAt,
+        Instant expiresAt,
         Long clickCount
 ) {
 }

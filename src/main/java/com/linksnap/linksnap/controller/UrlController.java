@@ -7,6 +7,7 @@ import com.linksnap.linksnap.service.UrlService;
 
 import jakarta.validation.Valid;
 
+import org.springframework.http.CacheControl;
 import org.springframework.http.HttpHeaders;
 import org.springframework.http.HttpStatus;
 import org.springframework.http.ResponseEntity;
@@ -18,12 +19,19 @@ import java.net.URI;
 @RestController
 public class UrlController {
 
+    /** Request header carrying the secret returned when the link was created. */
+    public static final String MANAGEMENT_TOKEN_HEADER = "X-Management-Token";
+
     private final UrlService urlService;
 
     public UrlController(UrlService urlService) {
         this.urlService = urlService;
     }
 
+    /**
+     * The response contains the link's management token, so it must not be stored by
+     * browsers or intermediate caches ({@code Cache-Control: no-store}).
+     */
     @PostMapping("/api/urls")
     public ResponseEntity<UrlResponse> createShortUrl(
             @Valid @RequestBody CreateUrlRequest request) {
@@ -33,6 +41,7 @@ public class UrlController {
 
         return ResponseEntity
                 .status(HttpStatus.CREATED)
+                .cacheControl(CacheControl.noStore())
                 .body(response);
     }
 
@@ -40,8 +49,26 @@ public class UrlController {
     public ResponseEntity<Void> redirectToOriginalUrl(
             @PathVariable String shortCode) {
 
-        String originalUrl =
-                urlService.getOriginalUrl(shortCode);
+        return redirectTo(
+                urlService.resolveOriginalUrlAndCountClick(shortCode)
+        );
+    }
+
+    /**
+     * HEAD gets the same status and Location as GET but is not counted as a
+     * click. Without this explicit mapping Spring would route HEAD to the GET
+     * handler above.
+     */
+    @RequestMapping(value = "/{shortCode}", method = RequestMethod.HEAD)
+    public ResponseEntity<Void> headOriginalUrl(
+            @PathVariable String shortCode) {
+
+        return redirectTo(
+                urlService.resolveOriginalUrl(shortCode)
+        );
+    }
+
+    private ResponseEntity<Void> redirectTo(String originalUrl) {
 
         HttpHeaders headers = new HttpHeaders();
 
@@ -63,11 +90,16 @@ public class UrlController {
         );
     }
 
+    /**
+     * Requires the link's management token in {@value #MANAGEMENT_TOKEN_HEADER}:
+     * 401 if it is missing, 403 if it is wrong or the link has none.
+     */
     @DeleteMapping("/api/urls/{shortCode}")
     public ResponseEntity<Void> deleteShortUrl(
-            @PathVariable String shortCode) {
+            @PathVariable String shortCode,
+            @RequestHeader(name = MANAGEMENT_TOKEN_HEADER, required = false) String managementToken) {
 
-        urlService.deleteShortUrl(shortCode);
+        urlService.deleteShortUrl(shortCode, managementToken);
 
         return ResponseEntity.noContent().build();
     }
