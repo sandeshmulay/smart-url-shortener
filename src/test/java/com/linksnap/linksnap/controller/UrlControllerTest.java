@@ -23,11 +23,14 @@ import com.linksnap.linksnap.config.ClockConfig;
 import com.linksnap.linksnap.dto.CreateUrlRequest;
 import com.linksnap.linksnap.dto.UrlDetailsResponse;
 import com.linksnap.linksnap.dto.UrlResponse;
+import com.linksnap.linksnap.exception.CustomAliasTakenException;
+import com.linksnap.linksnap.exception.InvalidFieldException;
 import com.linksnap.linksnap.exception.InvalidUrlException;
 import com.linksnap.linksnap.exception.ManagementTokenRejectedException;
 import com.linksnap.linksnap.exception.ManagementTokenRequiredException;
 import com.linksnap.linksnap.exception.ShortUrlExpiredException;
 import com.linksnap.linksnap.exception.ShortUrlNotFoundException;
+import com.linksnap.linksnap.service.ShortCodes;
 import com.linksnap.linksnap.service.UrlNormalizer;
 import com.linksnap.linksnap.service.UrlService;
 import java.time.Instant;
@@ -55,7 +58,7 @@ class UrlControllerTest {
 
     @Test
     void createReturns201WithShortLinkAndUncacheableManagementToken() throws Exception {
-        when(urlService.createShortUrl(new CreateUrlRequest("https://example.com/path"))).thenReturn(new UrlResponse(
+        when(urlService.createShortUrl(new CreateUrlRequest("https://example.com/path", null))).thenReturn(new UrlResponse(
                 "https://example.com/path", "https://lnk.test/aB3xY9", "aB3xY9", Instant.parse("2026-01-01T10:00:00Z"),
                 TOKEN));
 
@@ -233,6 +236,34 @@ class UrlControllerTest {
                 .andExpect(jsonPath("$.errors", hasSize(1)))
                 .andExpect(jsonPath("$.errors[0].field").value("originalUrl"))
                 .andExpect(jsonPath("$.errors[0].message").value("URL must start with http:// or https://"));
+    }
+
+    @Test
+    void invalidAliasListsTheAliasField() throws Exception {
+        when(urlService.createShortUrl(any()))
+                .thenThrow(new InvalidFieldException("customAlias", ShortCodes.ALIAS_RESERVED));
+
+        mockMvc.perform(postJson("{\"originalUrl\":\"https://example.com\",\"customAlias\":\"api\"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(content().contentType(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.detail").value("Request validation failed"))
+                .andExpect(jsonPath("$.errors", hasSize(1)))
+                .andExpect(jsonPath("$.errors[0].field").value("customAlias"))
+                .andExpect(jsonPath("$.errors[0].message").value("This custom alias is reserved"));
+    }
+
+    @Test
+    void takenAliasReturns409Problem() throws Exception {
+        when(urlService.createShortUrl(new CreateUrlRequest("https://example.com", "summer-sale")))
+                .thenThrow(new CustomAliasTakenException());
+
+        mockMvc.perform(postJson("{\"originalUrl\":\"https://example.com\",\"customAlias\":\"summer-sale\"}"))
+                .andExpect(status().isConflict())
+                .andExpect(content().contentType(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.status").value(409))
+                .andExpect(jsonPath("$.title").value("Conflict"))
+                .andExpect(jsonPath("$.detail").value("Custom alias is already taken"))
+                .andExpect(jsonPath("$.instance").value("/api/urls"));
     }
 
     @Test

@@ -65,10 +65,16 @@ public class GlobalExceptionHandler extends ResponseEntityExceptionHandler {
                 .body(problem(HttpStatus.TOO_MANY_REQUESTS, ex.getMessage(), request));
     }
 
-    @ExceptionHandler(InvalidUrlException.class)
-    ProblemDetail handleInvalidUrl(InvalidUrlException ex, HttpServletRequest request) {
+    @ExceptionHandler(CustomAliasTakenException.class)
+    ProblemDetail handleAliasTaken(CustomAliasTakenException ex, HttpServletRequest request) {
+        return problem(HttpStatus.CONFLICT, ex.getMessage(), request);
+    }
+
+    /** Field rules checked by the service (URL, alias, ...): same shape as bean validation. */
+    @ExceptionHandler(InvalidFieldException.class)
+    ProblemDetail handleInvalidField(InvalidFieldException ex, HttpServletRequest request) {
         ProblemDetail problem = problem(HttpStatus.BAD_REQUEST, VALIDATION_FAILED, request);
-        problem.setProperty("errors", List.of(new FieldError("originalUrl", ex.getMessage())));
+        problem.setProperty("errors", List.of(new FieldError(ex.getField(), ex.getMessage())));
         return problem;
     }
 

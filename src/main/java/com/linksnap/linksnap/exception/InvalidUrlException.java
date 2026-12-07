@@ -4,7 +4,7 @@ package com.linksnap.linksnap.exception;
  * The submitted URL is not an acceptable destination. The message says why.
  * Mapped to 400 Bad Request with a field error on {@code originalUrl}.
  */
-public class InvalidUrlException extends RuntimeException {
+public class InvalidUrlException extends InvalidFieldException {
 
     public static final String GENERIC_MESSAGE = "Invalid URL. Provide a valid HTTP or HTTPS URL.";
 
@@ -13,6 +13,6 @@ public class InvalidUrlException extends RuntimeException {
     }
 
     public InvalidUrlException(String reason) {
-        super(reason);
+        super("originalUrl", reason);
     }
 }

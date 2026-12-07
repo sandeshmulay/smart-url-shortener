@@ -20,7 +20,7 @@ class FlywayMigrationIntegrationTest {
     private static final String LEGACY_SCHEMA = "legacy_baseline";
 
     /** Every migration in src/main/resources/db/migration, in order. Add new versions here. */
-    private static final List<String> ALL_VERSIONS = List.of("1", "2", "3");
+    private static final List<String> ALL_VERSIONS = List.of("1", "2", "3", "4");
 
     @Autowired
     private DataSource dataSource;
@@ -36,6 +36,7 @@ class FlywayMigrationIntegrationTest {
         assertThat(applied).containsExactlyElementsOf(ALL_VERSIONS);
         assertThat(timestampColumnTypes(jdbc, "public"))
                 .containsOnly("timestamp with time zone");
+        assertThat(shortCodeLength(jdbc, "public")).as("room for 30-character aliases").isEqualTo(30);
     }
 
     /**
@@ -76,6 +77,7 @@ class FlywayMigrationIntegrationTest {
                 .containsExactlyElementsOf(ALL_VERSIONS.subList(1, ALL_VERSIONS.size()));
         assertThat(result.targetSchemaVersion).isEqualTo(ALL_VERSIONS.getLast());
         assertThat(timestampColumnTypes(jdbc, LEGACY_SCHEMA)).containsOnly("timestamp with time zone");
+        assertThat(shortCodeLength(jdbc, LEGACY_SCHEMA)).isEqualTo(30);
 
         // Links from before management tokens have none, so they cannot be deleted via the API
         assertThat(jdbc.queryForObject(
@@ -91,6 +93,13 @@ class FlywayMigrationIntegrationTest {
         assertThat(jdbc.queryForObject(
                 "select click_count from legacy_baseline.short_urls where short_code = 'legacy'", Long.class))
                 .isEqualTo(3L);
+    }
+
+    private static Integer shortCodeLength(JdbcTemplate jdbc, String schema) {
+        return jdbc.queryForObject(
+                "select character_maximum_length from information_schema.columns "
+                        + "where table_schema = ? and table_name = 'short_urls' and column_name = 'short_code'",
+                Integer.class, schema);
     }
 
     private static List<String> timestampColumnTypes(JdbcTemplate jdbc, String schema) {

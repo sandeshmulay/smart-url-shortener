@@ -124,6 +124,72 @@ class UrlApiIntegrationTest {
     }
 
     @Test
+    void customAliasIsUsedForTheShortLinkAndCanBeManaged() throws Exception {
+        String alias = "Spring_Sale-2026-limited-offer"; // 30 characters, the maximum
+
+        HttpResponse<String> created = send("POST", "/api/urls",
+                "{\"originalUrl\":\"https://example.com/sale\",\"customAlias\":\"" + alias + "\"}");
+
+        assertThat(created.statusCode()).isEqualTo(201);
+        assertThat(JsonPath.<String>read(created.body(), "$.shortCode")).isEqualTo(alias);
+        assertThat(JsonPath.<String>read(created.body(), "$.shortUrl")).isEqualTo("https://lnk.test/" + alias);
+
+        HttpResponse<String> redirect = send("GET", "/" + alias, null);
+        assertThat(redirect.statusCode()).isEqualTo(302);
+        assertThat(redirect.headers().firstValue("Location")).hasValue("https://example.com/sale");
+        assertThat(send("GET", "/api/urls/" + alias, null).statusCode()).isEqualTo(200);
+
+        String token = JsonPath.read(created.body(), "$.managementToken");
+        assertThat(sendWithToken("DELETE", "/api/urls/" + alias, token).statusCode()).isEqualTo(204);
+    }
+
+    @Test
+    void takenAliasIsAConflict() throws Exception {
+        String body = "{\"originalUrl\":\"https://example.com/a\",\"customAlias\":\"taken-alias\"}";
+        assertThat(send("POST", "/api/urls", body).statusCode()).isEqualTo(201);
+
+        HttpResponse<String> second = send("POST", "/api/urls",
+                "{\"originalUrl\":\"https://example.com/b\",\"customAlias\":\"taken-alias\"}");
+
+        assertThat(second.statusCode()).isEqualTo(409);
+        assertThat(second.headers().firstValue("Content-Type")).hasValue("application/problem+json");
+        assertThat(JsonPath.<String>read(second.body(), "$.detail")).isEqualTo("Custom alias is already taken");
+        assertThat(urlRepository.findByShortCode("taken-alias").orElseThrow().getOriginalUrl())
+                .isEqualTo("https://example.com/a");
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiterString = "=>", value = {
+            "ab                => Custom alias must be 3 to 30 characters long and use only letters, digits, - and _",
+            "has.dot           => Custom alias must be 3 to 30 characters long and use only letters, digits, - and _",
+            "actuator          => This custom alias is reserved",
+            "Admin             => This custom alias is reserved",
+            "gen123            => Custom alias must not look like a generated code (exactly 6 letters or digits): add a - or _, or use a different length",
+    })
+    void invalidAliasIsAProblemOnTheAliasField(String alias, String reason) throws Exception {
+        HttpResponse<String> response = send("POST", "/api/urls",
+                "{\"originalUrl\":\"https://example.com\",\"customAlias\":\"" + alias + "\"}");
+
+        assertThat(response.statusCode()).isEqualTo(400);
+        assertThat(JsonPath.<String>read(response.body(), "$.errors[0].field")).isEqualTo("customAlias");
+        assertThat(JsonPath.<String>read(response.body(), "$.errors[0].message")).isEqualTo(reason);
+    }
+
+    @Test
+    void aliasCannotTakeAnExistingGeneratedCode() throws Exception {
+        String generated = JsonPath.read(
+                send("POST", "/api/urls", "{\"originalUrl\":\"https://example.com/gen\"}").body(), "$.shortCode");
+
+        HttpResponse<String> response = send("POST", "/api/urls",
+                "{\"originalUrl\":\"https://example.com/other\",\"customAlias\":\"" + generated + "\"}");
+
+        assertThat(response.statusCode()).isEqualTo(400);
+        assertThat(JsonPath.<String>read(response.body(), "$.errors[0].field")).isEqualTo("customAlias");
+        assertThat(urlRepository.findByShortCode(generated).orElseThrow().getOriginalUrl())
+                .isEqualTo("https://example.com/gen");
+    }
+
+    @Test
     void expiredLinkIsGoneForGetAndHeadAndNotCounted() throws Exception {
         ShortUrl link = new ShortUrl("https://example.com/old", "exp001", Instant.now().minus(2, ChronoUnit.DAYS));
         link.setExpiresAt(Instant.now().minus(1, ChronoUnit.DAYS));

@@ -112,6 +112,22 @@ Response:
 response (sent with `Cache-Control: no-store`): the server stores only a SHA-256 hash of it
 and cannot show it again. Keep it somewhere safe.
 
+### Custom alias
+
+Add an optional `customAlias` to choose the short code yourself:
+
+```bash
+curl -X POST http://localhost:8080/api/urls \
+  -H "Content-Type: application/json" \
+  -d '{"originalUrl": "https://example.com/sale", "customAlias": "summer-sale"}'
+```
+
+An alias is 3 to 30 letters, digits, `-` or `_` and is case-sensitive. It cannot be a reserved
+word (`api`, `actuator`, `admin`, `error`, `favicon.ico`, `robots.txt`, ..., in any case), and it
+cannot look like a generated code (exactly 6 letters or digits), so aliases and generated codes
+never collide. An invalid alias is a `400` with `errors[0].field` = `customAlias`; an alias that
+is already taken is a `409 Conflict`.
+
 ### Delete a short URL
 
 ```bash
@@ -167,6 +183,7 @@ leave the setting unset.
 | `401 Unauthorized`| `DELETE` without the `X-Management-Token` header            |
 | `403 Forbidden`   | `DELETE` with a wrong token, or for a link that has no token |
 | `404 Not Found`   | The short code does not exist                               |
+| `409 Conflict`    | The requested `customAlias` is already taken                |
 | `410 Gone`        | The short URL has expired                                   |
 | `429 Too Many Requests` | Too many links created from your address; see `Retry-After` |
 

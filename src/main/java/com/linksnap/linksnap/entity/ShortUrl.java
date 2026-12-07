@@ -14,7 +14,7 @@ public class ShortUrl {
     @Column(nullable = false, columnDefinition = "TEXT")
     private String originalUrl;
 
-    @Column(nullable = false, unique = true, length = 20)
+    @Column(nullable = false, unique = true, length = 30)
     private String shortCode;
 
     @Column(nullable = false)

@@ -5,6 +5,7 @@ import com.linksnap.linksnap.dto.CreateUrlRequest;
 import com.linksnap.linksnap.dto.UrlDetailsResponse;
 import com.linksnap.linksnap.dto.UrlResponse;
 import com.linksnap.linksnap.entity.ShortUrl;
+import com.linksnap.linksnap.exception.CustomAliasTakenException;
 import com.linksnap.linksnap.exception.ManagementTokenRejectedException;
 import com.linksnap.linksnap.exception.ManagementTokenRequiredException;
 import com.linksnap.linksnap.exception.ShortUrlExpiredException;
@@ -30,11 +31,6 @@ public class UrlService {
 
     private static final Logger log = LoggerFactory.getLogger(UrlService.class);
 
-    private static final String CHARACTERS =
-            "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
-
-    private static final int CODE_LENGTH = 6;
-
     static final int MAX_CODE_ATTEMPTS = 5;
 
     /** SQLState for unique_violation (PostgreSQL and the SQL standard). */
@@ -59,42 +55,43 @@ public class UrlService {
     }
 
     /**
-     * Creates a short URL with a random code. Uniqueness is enforced by the
-     * database's unique index: on a collision the insert fails and is retried with
-     * a new code. This avoids the race of check-then-insert.
+     * Creates a short URL, under the requested custom alias or a random code. Uniqueness
+     * is enforced by the database's unique index, which avoids the race of
+     * check-then-insert: a taken alias is a 409, and a colliding random code is retried
+     * with a new one.
      *
      * <p>A new management token is generated for the link. Only its hash is stored;
      * the token itself is in the response and cannot be retrieved again.
      *
      * <p>Intentionally not {@code @Transactional}: each {@code saveAndFlush} runs in
      * its own transaction, so a failed insert does not poison the retry.
+     *
+     * @throws CustomAliasTakenException if the custom alias is used by another link
      */
     public UrlResponse createShortUrl(CreateUrlRequest request) {
 
         URI destination = UrlNormalizer.normalize(request.originalUrl());
         destinationPolicy.check(destination);
-        String originalUrl = destination.toString();
+        String customAlias = request.customAlias() == null
+                ? null
+                : ShortCodes.validateCustomAlias(request.customAlias());
 
-        Instant createdAt = now();
+        NewLink link = new NewLink(destination.toString(), now(), ManagementTokens.generate());
 
-        String managementToken = ManagementTokens.generate();
-        String managementTokenHash = ManagementTokens.hash(managementToken);
+        if (customAlias != null) {
+            try {
+                return link.save(customAlias);
+            } catch (DataIntegrityViolationException exception) {
+                if (isUniqueViolation(exception)) {
+                    throw new CustomAliasTakenException();
+                }
+                throw exception;
+            }
+        }
 
         for (int attempt = 1; attempt <= MAX_CODE_ATTEMPTS; attempt++) {
             try {
-                ShortUrl shortUrl = new ShortUrl(originalUrl, generateRandomCode(), createdAt);
-                shortUrl.setManagementTokenHash(managementTokenHash);
-
-                ShortUrl savedUrl = urlRepository.saveAndFlush(shortUrl);
-
-                return new UrlResponse(
-                        savedUrl.getOriginalUrl(),
-                        appProperties.shortUrlFor(savedUrl.getShortCode()),
-                        savedUrl.getShortCode(),
-                        savedUrl.getCreatedAt(),
-                        managementToken
-                );
-
+                return link.save(ShortCodes.generate(secureRandom));
             } catch (DataIntegrityViolationException exception) {
                 if (!isUniqueViolation(exception)) {
                     throw exception;
@@ -106,6 +103,39 @@ public class UrlService {
 
         throw new IllegalStateException(
                 "Could not generate a unique short code after " + MAX_CODE_ATTEMPTS + " attempts");
+    }
+
+    /** A validated link waiting for its short code. */
+    private final class NewLink {
+
+        private final String originalUrl;
+        private final Instant createdAt;
+        private final String managementToken;
+        private final String managementTokenHash;
+
+        NewLink(String originalUrl, Instant createdAt, String managementToken) {
+            this.originalUrl = originalUrl;
+            this.createdAt = createdAt;
+            this.managementToken = managementToken;
+            this.managementTokenHash = ManagementTokens.hash(managementToken);
+        }
+
+        /** Inserts the link under {@code shortCode}; throws if the code is taken. */
+        UrlResponse save(String shortCode) {
+
+            ShortUrl shortUrl = new ShortUrl(originalUrl, shortCode, createdAt);
+            shortUrl.setManagementTokenHash(managementTokenHash);
+
+            ShortUrl savedUrl = urlRepository.saveAndFlush(shortUrl);
+
+            return new UrlResponse(
+                    savedUrl.getOriginalUrl(),
+                    appProperties.shortUrlFor(savedUrl.getShortCode()),
+                    savedUrl.getShortCode(),
+                    savedUrl.getCreatedAt(),
+                    managementToken
+            );
+        }
     }
 
     /**
@@ -199,17 +229,6 @@ public class UrlService {
     private Instant now() {
 
         return Instant.now(clock).truncatedTo(ChronoUnit.MICROS);
-    }
-
-    private String generateRandomCode() {
-
-        StringBuilder code = new StringBuilder(CODE_LENGTH);
-
-        for (int i = 0; i < CODE_LENGTH; i++) {
-            code.append(CHARACTERS.charAt(secureRandom.nextInt(CHARACTERS.length())));
-        }
-
-        return code.toString();
     }
 
     static boolean isUniqueViolation(DataIntegrityViolationException exception) {
