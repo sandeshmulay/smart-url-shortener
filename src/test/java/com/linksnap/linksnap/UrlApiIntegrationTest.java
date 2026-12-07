@@ -14,6 +14,8 @@ import java.net.http.HttpResponse;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import org.junit.jupiter.api.Test;
+import org.junit.jupiter.params.ParameterizedTest;
+import org.junit.jupiter.params.provider.CsvSource;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.test.web.server.LocalServerPort;
 import org.springframework.jdbc.core.JdbcTemplate;
@@ -191,6 +193,28 @@ class UrlApiIntegrationTest {
         assertThat(JsonPath.<String>read(response.body(), "$.errors[0].field")).isEqualTo("originalUrl");
         assertThat(JsonPath.<String>read(response.body(), "$.errors[0].message"))
                 .isEqualTo("URL must include a valid host name, such as example.com");
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiterString = "=>", value = {
+            "http://169.254.169.254/latest/meta-data/   => URL must use a domain name, not an IP address",
+            "http://[::1]:8080/                         => URL must use a domain name, not an IP address",
+            "http://localhost:8080/admin                => URL must not point to localhost, a private network name or a cloud metadata service",
+            "http://metadata.google.internal/           => URL must not point to localhost, a private network name or a cloud metadata service",
+            "https://user:secret@example.com/           => URL must not contain a user name or password (user@host)",
+            "https://lnk.test/aB3xY9                    => URL must not point to this link shortener: lnk.test",
+    })
+    void unsafeDestinationsAreRefusedWithTheReason(String url, String reason) throws Exception {
+        long linksBefore = urlRepository.count();
+
+        HttpResponse<String> response = send("POST", "/api/urls", "{\"originalUrl\":\"" + url + "\"}");
+
+        assertThat(response.statusCode()).isEqualTo(400);
+        assertThat(response.headers().firstValue("Content-Type")).hasValue("application/problem+json");
+        assertThat(JsonPath.<String>read(response.body(), "$.detail")).isEqualTo("Request validation failed");
+        assertThat(JsonPath.<String>read(response.body(), "$.errors[0].field")).isEqualTo("originalUrl");
+        assertThat(JsonPath.<String>read(response.body(), "$.errors[0].message")).isEqualTo(reason);
+        assertThat(urlRepository.count()).isEqualTo(linksBefore);
     }
 
     @Test

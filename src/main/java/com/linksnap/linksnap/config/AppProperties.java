@@ -2,6 +2,8 @@ package com.linksnap.linksnap.config;
 
 import jakarta.validation.constraints.NotBlank;
 import jakarta.validation.constraints.Pattern;
+import java.net.URI;
+import org.jspecify.annotations.Nullable;
 import org.springframework.boot.context.properties.ConfigurationProperties;
 import org.springframework.validation.annotation.Validated;
 
@@ -29,5 +31,17 @@ public record AppProperties(
 
     public String shortUrlFor(String shortCode) {
         return baseUrl + "/" + shortCode;
+    }
+
+    /** The host of {@link #baseUrl()}, or null if it has no valid host name. */
+    public @Nullable String host() {
+        if (baseUrl == null) {
+            return null;
+        }
+        try {
+            return URI.create(baseUrl).getHost();
+        } catch (IllegalArgumentException invalidUri) {
+            return null;
+        }
     }
 }

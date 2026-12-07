@@ -20,4 +20,16 @@ class AppPropertiesTest {
     void keepsBasePath(String baseUrl) {
         assertThat(new AppProperties(baseUrl).shortUrlFor("aB3xY9")).isEqualTo("https://example.com/s/aB3xY9");
     }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"https://lnk.example.com", "http://lnk.example.com:8080/s/"})
+    void exposesTheHost(String baseUrl) {
+        assertThat(new AppProperties(baseUrl).host()).isEqualTo("lnk.example.com");
+    }
+
+    @ParameterizedTest
+    @ValueSource(strings = {"https://not_a_host", "https://exa mple.com"})
+    void hostIsNullWhenTheBaseUrlHasNoValidHost(String baseUrl) {
+        assertThat(new AppProperties(baseUrl).host()).isNull();
+    }
 }

@@ -53,7 +53,8 @@ class UrlServiceTest {
 
     @BeforeEach
     void setUp() {
-        urlService = new UrlService(urlRepository, new AppProperties("https://lnk.test"),
+        AppProperties appProperties = new AppProperties("https://lnk.test");
+        urlService = new UrlService(urlRepository, appProperties, new DestinationPolicy(appProperties),
                 Clock.fixed(NOW, ZoneOffset.UTC));
     }
 
@@ -134,6 +135,20 @@ class UrlServiceTest {
                 "https://example.com/a\nb"
         })
         void rejectsUrlsThatAreNotUsableHttpUrls(String url) {
+            assertThatThrownBy(() -> urlService.createShortUrl(new CreateUrlRequest(url)))
+                    .isInstanceOf(InvalidUrlException.class);
+            verifyNoInteractions(urlRepository);
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = {
+                "http://127.0.0.1/",
+                "http://169.254.169.254/latest/meta-data/",
+                "http://localhost:8080/",
+                "https://user:pw@example.com/",
+                "https://lnk.test/abc123"
+        })
+        void rejectsUnsafeDestinationsBeforeSaving(String url) {
             assertThatThrownBy(() -> urlService.createShortUrl(new CreateUrlRequest(url)))
                     .isInstanceOf(InvalidUrlException.class);
             verifyNoInteractions(urlRepository);

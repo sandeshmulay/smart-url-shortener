@@ -18,6 +18,7 @@ import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 
+import java.net.URI;
 import java.security.SecureRandom;
 import java.sql.SQLException;
 import java.time.Clock;
@@ -43,13 +44,17 @@ public class UrlService {
 
     private final AppProperties appProperties;
 
+    private final DestinationPolicy destinationPolicy;
+
     private final Clock clock;
 
     private final SecureRandom secureRandom = new SecureRandom();
 
-    public UrlService(UrlRepository urlRepository, AppProperties appProperties, Clock clock) {
+    public UrlService(UrlRepository urlRepository, AppProperties appProperties,
+                      DestinationPolicy destinationPolicy, Clock clock) {
         this.urlRepository = urlRepository;
         this.appProperties = appProperties;
+        this.destinationPolicy = destinationPolicy;
         this.clock = clock;
     }
 
@@ -66,7 +71,9 @@ public class UrlService {
      */
     public UrlResponse createShortUrl(CreateUrlRequest request) {
 
-        String originalUrl = UrlNormalizer.normalize(request.originalUrl()).toString();
+        URI destination = UrlNormalizer.normalize(request.originalUrl());
+        destinationPolicy.check(destination);
+        String originalUrl = destination.toString();
 
         Instant createdAt = now();
 

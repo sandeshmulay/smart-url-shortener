@@ -13,6 +13,10 @@ A REST API for shortening URLs, built with Spring Boot and PostgreSQL. It genera
 - Input validation: absolute `http://` or `https://` URLs (scheme in any case) with a valid host, at most 2048 characters.
   Characters people paste but URLs do not allow (spaces, `|`, `{ }`, non-ASCII letters, ...) are percent-encoded the
   way browsers encode them, and the normalized URL is what is stored and returned
+- Destination safety: links to IP addresses (including private, loopback, link-local and cloud metadata addresses
+  such as `127.0.0.1`, `10.x`, `192.168.x`, `169.254.169.254`, `::1`), to `localhost` and private network names
+  (`intranet`, `*.local`, `*.internal`, ...), URLs with credentials (`user@host`) and links back to this shortener
+  are refused with `400` and the reason in `errors[0].message`. Host names are not resolved through DNS
 
 ## Tech Stack
 
