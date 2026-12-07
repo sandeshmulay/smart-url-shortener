@@ -36,7 +36,7 @@ class LinkCreationRateLimitDisabledWebTest {
     @Test
     void noLimitWhenDisabled() throws Exception {
         when(urlService.createShortUrl(any())).thenReturn(new UrlResponse(
-                "https://example.com", "https://lnk.test/aB3xY9", "aB3xY9", Instant.now(), "token"));
+                "https://example.com", "https://lnk.test/aB3xY9", "aB3xY9", Instant.now(), null, "token"));
 
         for (int i = 0; i < 5; i++) {
             mockMvc.perform(post("/api/urls").contentType(MediaType.APPLICATION_JSON)

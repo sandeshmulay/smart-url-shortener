@@ -67,7 +67,7 @@ class UrlServiceTest {
         void returnsRandomAlphanumericCodeOnTheConfiguredBaseUrl() {
             when(urlRepository.saveAndFlush(any(ShortUrl.class))).thenAnswer(invocation -> invocation.getArgument(0));
 
-            UrlResponse response = urlService.createShortUrl(new CreateUrlRequest(TARGET, null));
+            UrlResponse response = urlService.createShortUrl(new CreateUrlRequest(TARGET, null, null));
 
             assertThat(response.shortCode()).matches("[0-9A-Za-z]{6}");
             assertThat(response.shortUrl()).isEqualTo("https://lnk.test/" + response.shortCode());
@@ -79,7 +79,7 @@ class UrlServiceTest {
         void returnsAManagementTokenAndStoresOnlyItsHash() {
             when(urlRepository.saveAndFlush(any(ShortUrl.class))).thenAnswer(invocation -> invocation.getArgument(0));
 
-            UrlResponse response = urlService.createShortUrl(new CreateUrlRequest(TARGET, null));
+            UrlResponse response = urlService.createShortUrl(new CreateUrlRequest(TARGET, null, null));
 
             ArgumentCaptor<ShortUrl> saved = ArgumentCaptor.forClass(ShortUrl.class);
             verify(urlRepository).saveAndFlush(saved.capture());
@@ -93,8 +93,8 @@ class UrlServiceTest {
         void everyLinkGetsADifferentToken() {
             when(urlRepository.saveAndFlush(any(ShortUrl.class))).thenAnswer(invocation -> invocation.getArgument(0));
 
-            UrlResponse first = urlService.createShortUrl(new CreateUrlRequest(TARGET, null));
-            UrlResponse second = urlService.createShortUrl(new CreateUrlRequest(TARGET, null));
+            UrlResponse first = urlService.createShortUrl(new CreateUrlRequest(TARGET, null, null));
+            UrlResponse second = urlService.createShortUrl(new CreateUrlRequest(TARGET, null, null));
 
             assertThat(first.managementToken()).isNotEqualTo(second.managementToken());
         }
@@ -105,7 +105,7 @@ class UrlServiceTest {
                     .thenThrow(uniqueViolation())
                     .thenAnswer(invocation -> invocation.getArgument(0));
 
-            UrlResponse response = urlService.createShortUrl(new CreateUrlRequest(TARGET, null));
+            UrlResponse response = urlService.createShortUrl(new CreateUrlRequest(TARGET, null, null));
 
             ArgumentCaptor<ShortUrl> saved = ArgumentCaptor.forClass(ShortUrl.class);
             verify(urlRepository, times(2)).saveAndFlush(saved.capture());
@@ -117,7 +117,7 @@ class UrlServiceTest {
         void storesNewLinkWithClockTimeNoExpiryAndZeroClicks() {
             when(urlRepository.saveAndFlush(any(ShortUrl.class))).thenAnswer(invocation -> invocation.getArgument(0));
 
-            urlService.createShortUrl(new CreateUrlRequest(TARGET, null));
+            urlService.createShortUrl(new CreateUrlRequest(TARGET, null, null));
 
             ArgumentCaptor<ShortUrl> saved = ArgumentCaptor.forClass(ShortUrl.class);
             verify(urlRepository).saveAndFlush(saved.capture());
@@ -137,7 +137,7 @@ class UrlServiceTest {
                 "https://example.com/a\nb"
         })
         void rejectsUrlsThatAreNotUsableHttpUrls(String url) {
-            assertThatThrownBy(() -> urlService.createShortUrl(new CreateUrlRequest(url, null)))
+            assertThatThrownBy(() -> urlService.createShortUrl(new CreateUrlRequest(url, null, null)))
                     .isInstanceOf(InvalidUrlException.class);
             verifyNoInteractions(urlRepository);
         }
@@ -151,7 +151,7 @@ class UrlServiceTest {
                 "https://lnk.test/abc123"
         })
         void rejectsUnsafeDestinationsBeforeSaving(String url) {
-            assertThatThrownBy(() -> urlService.createShortUrl(new CreateUrlRequest(url, null)))
+            assertThatThrownBy(() -> urlService.createShortUrl(new CreateUrlRequest(url, null, null)))
                     .isInstanceOf(InvalidUrlException.class);
             verifyNoInteractions(urlRepository);
         }
@@ -161,7 +161,7 @@ class UrlServiceTest {
             when(urlRepository.saveAndFlush(any(ShortUrl.class))).thenAnswer(invocation -> invocation.getArgument(0));
 
             UrlResponse response = urlService.createShortUrl(
-                    new CreateUrlRequest("HTTPS://Example.com/a b?q=x|y&t={z}", null));
+                    new CreateUrlRequest("HTTPS://Example.com/a b?q=x|y&t={z}", null, null));
 
             ArgumentCaptor<ShortUrl> saved = ArgumentCaptor.forClass(ShortUrl.class);
             verify(urlRepository).saveAndFlush(saved.capture());
@@ -176,7 +176,7 @@ class UrlServiceTest {
                     .thenThrow(uniqueViolation())
                     .thenAnswer(invocation -> invocation.getArgument(0));
 
-            UrlResponse response = urlService.createShortUrl(new CreateUrlRequest(TARGET, null));
+            UrlResponse response = urlService.createShortUrl(new CreateUrlRequest(TARGET, null, null));
 
             verify(urlRepository, times(2)).saveAndFlush(any(ShortUrl.class));
             assertThat(response.shortUrl()).isEqualTo("https://lnk.test/" + response.shortCode());
@@ -186,7 +186,7 @@ class UrlServiceTest {
         void givesUpAfterMaxAttempts() {
             when(urlRepository.saveAndFlush(any(ShortUrl.class))).thenThrow(uniqueViolation());
 
-            assertThatThrownBy(() -> urlService.createShortUrl(new CreateUrlRequest(TARGET, null)))
+            assertThatThrownBy(() -> urlService.createShortUrl(new CreateUrlRequest(TARGET, null, null)))
                     .isInstanceOf(IllegalStateException.class);
             verify(urlRepository, times(UrlService.MAX_CODE_ATTEMPTS)).saveAndFlush(any(ShortUrl.class));
         }
@@ -197,7 +197,7 @@ class UrlServiceTest {
                     "null value", new SQLException("null value in column", "23502"));
             when(urlRepository.saveAndFlush(any(ShortUrl.class))).thenThrow(notNullViolation);
 
-            assertThatThrownBy(() -> urlService.createShortUrl(new CreateUrlRequest(TARGET, null)))
+            assertThatThrownBy(() -> urlService.createShortUrl(new CreateUrlRequest(TARGET, null, null)))
                     .isSameAs(notNullViolation);
             verify(urlRepository, times(1)).saveAndFlush(any(ShortUrl.class));
         }
@@ -210,7 +210,7 @@ class UrlServiceTest {
         void storesTheLinkUnderTheAlias() {
             when(urlRepository.saveAndFlush(any(ShortUrl.class))).thenAnswer(invocation -> invocation.getArgument(0));
 
-            UrlResponse response = urlService.createShortUrl(new CreateUrlRequest(TARGET, "summer-sale"));
+            UrlResponse response = urlService.createShortUrl(new CreateUrlRequest(TARGET, "summer-sale", null));
 
             ArgumentCaptor<ShortUrl> saved = ArgumentCaptor.forClass(ShortUrl.class);
             verify(urlRepository).saveAndFlush(saved.capture());
@@ -224,7 +224,7 @@ class UrlServiceTest {
         void takenAliasIsAConflictAndIsNotRetried() {
             when(urlRepository.saveAndFlush(any(ShortUrl.class))).thenThrow(uniqueViolation());
 
-            assertThatThrownBy(() -> urlService.createShortUrl(new CreateUrlRequest(TARGET, "summer-sale")))
+            assertThatThrownBy(() -> urlService.createShortUrl(new CreateUrlRequest(TARGET, "summer-sale", null)))
                     .isInstanceOf(CustomAliasTakenException.class)
                     .hasMessage("Custom alias is already taken");
             verify(urlRepository, times(1)).saveAndFlush(any(ShortUrl.class));
@@ -236,14 +236,14 @@ class UrlServiceTest {
                     "null value", new SQLException("null value in column", "23502"));
             when(urlRepository.saveAndFlush(any(ShortUrl.class))).thenThrow(notNullViolation);
 
-            assertThatThrownBy(() -> urlService.createShortUrl(new CreateUrlRequest(TARGET, "summer-sale")))
+            assertThatThrownBy(() -> urlService.createShortUrl(new CreateUrlRequest(TARGET, "summer-sale", null)))
                     .isSameAs(notNullViolation);
         }
 
         @ParameterizedTest
         @ValueSource(strings = {"ab", "api", "abc123", "has space"})
         void invalidAliasIsRejectedBeforeSaving(String alias) {
-            assertThatThrownBy(() -> urlService.createShortUrl(new CreateUrlRequest(TARGET, alias)))
+            assertThatThrownBy(() -> urlService.createShortUrl(new CreateUrlRequest(TARGET, alias, null)))
                     .isInstanceOfSatisfying(InvalidFieldException.class,
                             exception -> assertThat(exception.getField()).isEqualTo("customAlias"));
             verifyNoInteractions(urlRepository);
@@ -251,8 +251,54 @@ class UrlServiceTest {
 
         @Test
         void urlIsValidatedBeforeTheAlias() {
-            assertThatThrownBy(() -> urlService.createShortUrl(new CreateUrlRequest("ftp://example.com", "api")))
+            assertThatThrownBy(() -> urlService.createShortUrl(new CreateUrlRequest("ftp://example.com", "api", null)))
                     .isInstanceOf(InvalidUrlException.class);
+        }
+    }
+
+    @Nested
+    class CreateWithExpiry {
+
+        @Test
+        void storesAndReturnsTheExpiryAsAnInstant() {
+            when(urlRepository.saveAndFlush(any(ShortUrl.class))).thenAnswer(invocation -> invocation.getArgument(0));
+
+            UrlResponse response = urlService.createShortUrl(
+                    new CreateUrlRequest(TARGET, null, "2026-01-08T15:30:00+05:30"));
+
+            ArgumentCaptor<ShortUrl> saved = ArgumentCaptor.forClass(ShortUrl.class);
+            verify(urlRepository).saveAndFlush(saved.capture());
+            assertThat(saved.getValue().getExpiresAt()).isEqualTo(Instant.parse("2026-01-08T10:00:00Z"));
+            assertThat(response.expiresAt()).isEqualTo(Instant.parse("2026-01-08T10:00:00Z"));
+        }
+
+        @Test
+        void worksTogetherWithACustomAlias() {
+            when(urlRepository.saveAndFlush(any(ShortUrl.class))).thenAnswer(invocation -> invocation.getArgument(0));
+
+            UrlResponse response = urlService.createShortUrl(
+                    new CreateUrlRequest(TARGET, "flash-sale", "2026-01-02T10:00:00Z"));
+
+            assertThat(response.shortCode()).isEqualTo("flash-sale");
+            assertThat(response.expiresAt()).isEqualTo(Instant.parse("2026-01-02T10:00:00Z"));
+        }
+
+        @Test
+        void noExpiryMeansTheLinkNeverExpires() {
+            when(urlRepository.saveAndFlush(any(ShortUrl.class))).thenAnswer(invocation -> invocation.getArgument(0));
+
+            UrlResponse response = urlService.createShortUrl(new CreateUrlRequest(TARGET, null, null));
+
+            assertThat(response.expiresAt()).isNull();
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = {"2026-01-01T10:00:00Z", "2025-12-31T00:00:00Z", "2026-02-01", "soon"})
+        void expiryThatIsNotAFutureMomentIsRejectedBeforeSaving(String expiresAt) {
+            assertThatThrownBy(() -> urlService.createShortUrl(new CreateUrlRequest(TARGET, null, expiresAt)))
+                    .isInstanceOfSatisfying(InvalidFieldException.class,
+                            exception -> assertThat(exception.getField()).isEqualTo("expiresAt"));
+            verifyNoInteractions(urlRepository);
         }
     }
 

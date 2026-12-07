@@ -104,6 +104,7 @@ Response:
   "shortUrl": "http://localhost:8080/aB3xY9",
   "shortCode": "aB3xY9",
   "createdAt": "2026-01-01T10:00:00Z",
+  "expiresAt": null,
   "managementToken": "q9V1nX0yLk3hJt8RwZ2mB5cE7pA4sD6fG1uI0oP2rTw"
 }
 ```
@@ -127,6 +128,19 @@ word (`api`, `actuator`, `admin`, `error`, `favicon.ico`, `robots.txt`, ..., in 
 cannot look like a generated code (exactly 6 letters or digits), so aliases and generated codes
 never collide. An invalid alias is a `400` with `errors[0].field` = `customAlias`; an alias that
 is already taken is a `409 Conflict`.
+
+### Expiry
+
+Add an optional `expiresAt` to make the link stop working at a given moment. It must be an
+ISO-8601 date-time **with an offset** (`Z` or `+05:30`), in the future, and no later than
+`9999-12-31T23:59:59Z`. It is returned (in UTC) in the create and details responses, and is
+`null` for links that never expire. After it, the short link returns `410 Gone`.
+
+```bash
+curl -X POST http://localhost:8080/api/urls \
+  -H "Content-Type: application/json" \
+  -d '{"originalUrl": "https://example.com/promo", "expiresAt": "2026-12-31T23:59:59+05:30"}'
+```
 
 ### Delete a short URL
 
@@ -179,7 +193,7 @@ leave the setting unset.
 
 | Status            | When                                                        |
 |-------------------|-------------------------------------------------------------|
-| `400 Bad Request` | The URL is missing, too long, or not a valid HTTP/HTTPS URL |
+| `400 Bad Request` | A field is invalid: the URL (missing, malformed, unsafe destination), `customAlias` or `expiresAt`; `errors[]` names the field and the reason |
 | `401 Unauthorized`| `DELETE` without the `X-Management-Token` header            |
 | `403 Forbidden`   | `DELETE` with a wrong token, or for a link that has no token |
 | `404 Not Found`   | The short code does not exist                               |

@@ -11,6 +11,7 @@ import java.net.URI;
 import java.net.http.HttpClient;
 import java.net.http.HttpRequest;
 import java.net.http.HttpResponse;
+import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
 import org.junit.jupiter.api.Test;
@@ -187,6 +188,77 @@ class UrlApiIntegrationTest {
         assertThat(JsonPath.<String>read(response.body(), "$.errors[0].field")).isEqualTo("customAlias");
         assertThat(urlRepository.findByShortCode(generated).orElseThrow().getOriginalUrl())
                 .isEqualTo("https://example.com/gen");
+    }
+
+    @Test
+    void expiryIsSetThroughTheApiAndReturnedEverywhere() throws Exception {
+        HttpResponse<String> created = send("POST", "/api/urls",
+                "{\"originalUrl\":\"https://example.com/promo\",\"expiresAt\":\"2099-06-30T23:59:59+02:00\"}");
+
+        assertThat(created.statusCode()).isEqualTo(201);
+        assertThat(JsonPath.<String>read(created.body(), "$.expiresAt")).isEqualTo("2099-06-30T21:59:59Z");
+
+        String code = JsonPath.read(created.body(), "$.shortCode");
+        HttpResponse<String> details = send("GET", "/api/urls/" + code, null);
+        assertThat(JsonPath.<String>read(details.body(), "$.expiresAt")).isEqualTo("2099-06-30T21:59:59Z");
+        assertThat(send("GET", "/" + code, null).statusCode()).isEqualTo(302);
+    }
+
+    @Test
+    void linkCreatedWithoutExpiryReportsNull() throws Exception {
+        HttpResponse<String> created = send("POST", "/api/urls", "{\"originalUrl\":\"https://example.com/forever\"}");
+
+        assertThat(created.body()).contains("\"expiresAt\":null");
+    }
+
+    @Test
+    void linkExpiresAtTheRequestedTimeThenReturns410() throws Exception {
+        Instant expiresAt = Instant.now().plusSeconds(2).truncatedTo(ChronoUnit.MILLIS);
+        HttpResponse<String> created = send("POST", "/api/urls",
+                "{\"originalUrl\":\"https://example.com/brief\",\"expiresAt\":\"" + expiresAt + "\"}");
+        String code = JsonPath.read(created.body(), "$.shortCode");
+        assertThat(send("GET", "/" + code, null).statusCode()).isEqualTo(302);
+
+        // Poll with HEAD, which never counts as a click, until the expiry passes
+        long deadline = System.nanoTime() + Duration.ofSeconds(10).toNanos();
+        int headStatus;
+        do {
+            Thread.sleep(100);
+            headStatus = send("HEAD", "/" + code, null).statusCode();
+        } while (headStatus == 302 && System.nanoTime() < deadline);
+
+        assertThat(headStatus).isEqualTo(410);
+        assertThat(Instant.now()).isAfter(expiresAt);
+        HttpResponse<String> afterExpiry = send("GET", "/" + code, null);
+        assertThat(afterExpiry.statusCode()).isEqualTo(410);
+        assertThat(JsonPath.<String>read(afterExpiry.body(), "$.detail")).isEqualTo("Short URL has expired");
+        assertThat(urlRepository.findByShortCode(code).orElseThrow().getClickCount())
+                .as("only the visit before expiry counts").isEqualTo(1);
+    }
+
+    @ParameterizedTest
+    @CsvSource(delimiterString = "=>", value = {
+            "2020-01-01T00:00:00Z     => expiresAt must be in the future",
+            "2099-12-31T23:59:59      => expiresAt must be an ISO-8601 date-time with a time zone offset, for example 2026-12-31T23:59:59Z",
+            "next week                => expiresAt must be an ISO-8601 date-time with a time zone offset, for example 2026-12-31T23:59:59Z",
+            "+10000-01-01T00:00:00Z   => expiresAt must not be later than 9999-12-31T23:59:59Z",
+    })
+    void invalidExpiryIsAProblemOnTheExpiryField(String expiresAt, String reason) throws Exception {
+        HttpResponse<String> response = send("POST", "/api/urls",
+                "{\"originalUrl\":\"https://example.com\",\"expiresAt\":\"" + expiresAt + "\"}");
+
+        assertThat(response.statusCode()).isEqualTo(400);
+        assertThat(JsonPath.<String>read(response.body(), "$.errors[0].field")).isEqualTo("expiresAt");
+        assertThat(JsonPath.<String>read(response.body(), "$.errors[0].message")).isEqualTo(reason);
+    }
+
+    @Test
+    void expiryGivenAsAJsonNumberIsAProblemOnTheExpiryField() throws Exception {
+        HttpResponse<String> response = send("POST", "/api/urls",
+                "{\"originalUrl\":\"https://example.com\",\"expiresAt\":4102444800}");
+
+        assertThat(response.statusCode()).isEqualTo(400);
+        assertThat(JsonPath.<String>read(response.body(), "$.errors[0].field")).isEqualTo("expiresAt");
     }
 
     @Test

@@ -30,6 +30,7 @@ import com.linksnap.linksnap.exception.ManagementTokenRejectedException;
 import com.linksnap.linksnap.exception.ManagementTokenRequiredException;
 import com.linksnap.linksnap.exception.ShortUrlExpiredException;
 import com.linksnap.linksnap.exception.ShortUrlNotFoundException;
+import com.linksnap.linksnap.service.ExpiryTimes;
 import com.linksnap.linksnap.service.ShortCodes;
 import com.linksnap.linksnap.service.UrlNormalizer;
 import com.linksnap.linksnap.service.UrlService;
@@ -58,9 +59,9 @@ class UrlControllerTest {
 
     @Test
     void createReturns201WithShortLinkAndUncacheableManagementToken() throws Exception {
-        when(urlService.createShortUrl(new CreateUrlRequest("https://example.com/path", null))).thenReturn(new UrlResponse(
+        when(urlService.createShortUrl(new CreateUrlRequest("https://example.com/path", null, null))).thenReturn(new UrlResponse(
                 "https://example.com/path", "https://lnk.test/aB3xY9", "aB3xY9", Instant.parse("2026-01-01T10:00:00Z"),
-                TOKEN));
+                null, TOKEN));
 
         mockMvc.perform(postJson("{\"originalUrl\":\"https://example.com/path\"}"))
                 .andExpect(status().isCreated())
@@ -70,7 +71,34 @@ class UrlControllerTest {
                 .andExpect(jsonPath("$.shortUrl").value("https://lnk.test/aB3xY9"))
                 .andExpect(jsonPath("$.shortCode").value("aB3xY9"))
                 .andExpect(jsonPath("$.createdAt").value("2026-01-01T10:00:00Z"))
+                .andExpect(jsonPath("$", hasKey("expiresAt")))
+                .andExpect(jsonPath("$.expiresAt").value(nullValue()))
                 .andExpect(jsonPath("$.managementToken").value(TOKEN));
+    }
+
+    @Test
+    void createPassesAliasAndExpiryToTheServiceAndReturnsTheExpiry() throws Exception {
+        when(urlService.createShortUrl(new CreateUrlRequest(
+                "https://example.com", "summer-sale", "2026-12-31T23:59:59+05:30"))).thenReturn(new UrlResponse(
+                "https://example.com", "https://lnk.test/summer-sale", "summer-sale",
+                Instant.parse("2026-01-01T10:00:00Z"), Instant.parse("2026-12-31T18:29:59Z"), TOKEN));
+
+        mockMvc.perform(postJson("{\"originalUrl\":\"https://example.com\",\"customAlias\":\"summer-sale\","
+                        + "\"expiresAt\":\"2026-12-31T23:59:59+05:30\"}"))
+                .andExpect(status().isCreated())
+                .andExpect(jsonPath("$.shortCode").value("summer-sale"))
+                .andExpect(jsonPath("$.expiresAt").value("2026-12-31T18:29:59Z"));
+    }
+
+    @Test
+    void invalidExpiryListsTheExpiryField() throws Exception {
+        when(urlService.createShortUrl(any()))
+                .thenThrow(new InvalidFieldException("expiresAt", ExpiryTimes.NOT_IN_FUTURE));
+
+        mockMvc.perform(postJson("{\"originalUrl\":\"https://example.com\",\"expiresAt\":\"2020-01-01T00:00:00Z\"}"))
+                .andExpect(status().isBadRequest())
+                .andExpect(jsonPath("$.errors[0].field").value("expiresAt"))
+                .andExpect(jsonPath("$.errors[0].message").value("expiresAt must be in the future"));
     }
 
     @Test
@@ -254,7 +282,7 @@ class UrlControllerTest {
 
     @Test
     void takenAliasReturns409Problem() throws Exception {
-        when(urlService.createShortUrl(new CreateUrlRequest("https://example.com", "summer-sale")))
+        when(urlService.createShortUrl(new CreateUrlRequest("https://example.com", "summer-sale", null)))
                 .thenThrow(new CustomAliasTakenException());
 
         mockMvc.perform(postJson("{\"originalUrl\":\"https://example.com\",\"customAlias\":\"summer-sale\"}"))

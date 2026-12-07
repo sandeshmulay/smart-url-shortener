@@ -38,7 +38,7 @@ class CreateUrlRequestValidationTest {
     @NullAndEmptySource
     @ValueSource(strings = {"   "})
     void missingUrlIsRejectedWithTheSameMessageTheNormalizerUses(String url) {
-        Set<ConstraintViolation<CreateUrlRequest>> violations = validator.validate(new CreateUrlRequest(url, null));
+        Set<ConstraintViolation<CreateUrlRequest>> violations = validator.validate(new CreateUrlRequest(url, null, null));
 
         assertThat(violations).singleElement().satisfies(violation -> {
             assertThat(violation.getPropertyPath()).hasToString("originalUrl");
@@ -49,12 +49,12 @@ class CreateUrlRequestValidationTest {
     @ParameterizedTest
     @ValueSource(strings = {"HTTPS://example.com", "https://example.com/a b|{c}", "ftp://example.com", "not a url"})
     void anyPresentUrlIsLeftToTheNormalizer(String url) {
-        assertThat(validator.validate(new CreateUrlRequest(url, null))).isEmpty();
+        assertThat(validator.validate(new CreateUrlRequest(url, null, null))).isEmpty();
     }
 
     @ParameterizedTest
     @ValueSource(strings = {"my-link", "x", "api", "has space"})
     void aliasRulesAreLeftToShortCodes(String alias) {
-        assertThat(validator.validate(new CreateUrlRequest("https://example.com", alias))).isEmpty();
+        assertThat(validator.validate(new CreateUrlRequest("https://example.com", alias, null))).isEmpty();
     }
 }

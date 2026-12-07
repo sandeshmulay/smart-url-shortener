@@ -75,8 +75,12 @@ public class UrlService {
         String customAlias = request.customAlias() == null
                 ? null
                 : ShortCodes.validateCustomAlias(request.customAlias());
+        Instant createdAt = now();
+        Instant expiresAt = request.expiresAt() == null
+                ? null
+                : ExpiryTimes.parse(request.expiresAt(), createdAt);
 
-        NewLink link = new NewLink(destination.toString(), now(), ManagementTokens.generate());
+        NewLink link = new NewLink(destination.toString(), createdAt, expiresAt, ManagementTokens.generate());
 
         if (customAlias != null) {
             try {
@@ -110,12 +114,14 @@ public class UrlService {
 
         private final String originalUrl;
         private final Instant createdAt;
+        private final @Nullable Instant expiresAt;
         private final String managementToken;
         private final String managementTokenHash;
 
-        NewLink(String originalUrl, Instant createdAt, String managementToken) {
+        NewLink(String originalUrl, Instant createdAt, @Nullable Instant expiresAt, String managementToken) {
             this.originalUrl = originalUrl;
             this.createdAt = createdAt;
+            this.expiresAt = expiresAt;
             this.managementToken = managementToken;
             this.managementTokenHash = ManagementTokens.hash(managementToken);
         }
@@ -124,6 +130,7 @@ public class UrlService {
         UrlResponse save(String shortCode) {
 
             ShortUrl shortUrl = new ShortUrl(originalUrl, shortCode, createdAt);
+            shortUrl.setExpiresAt(expiresAt);
             shortUrl.setManagementTokenHash(managementTokenHash);
 
             ShortUrl savedUrl = urlRepository.saveAndFlush(shortUrl);
@@ -133,6 +140,7 @@ public class UrlService {
                     appProperties.shortUrlFor(savedUrl.getShortCode()),
                     savedUrl.getShortCode(),
                     savedUrl.getCreatedAt(),
+                    savedUrl.getExpiresAt(),
                     managementToken
             );
         }

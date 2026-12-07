@@ -68,7 +68,7 @@ class LinkCreationRateLimitWebTest {
     void serviceCreatesLinks() {
         when(urlService.createShortUrl(any())).thenReturn(new UrlResponse(
                 "https://example.com", "https://lnk.test/aB3xY9", "aB3xY9", Instant.parse("2026-01-01T10:00:00Z"),
-                "token"));
+                null, "token"));
     }
 
     @Test
