@@ -40,8 +40,26 @@ public class UrlController {
     public ResponseEntity<Void> redirectToOriginalUrl(
             @PathVariable String shortCode) {
 
-        String originalUrl =
-                urlService.getOriginalUrl(shortCode);
+        return redirectTo(
+                urlService.resolveOriginalUrlAndCountClick(shortCode)
+        );
+    }
+
+    /**
+     * HEAD gets the same status and Location as GET but is not counted as a
+     * click. Without this explicit mapping Spring would route HEAD to the GET
+     * handler above.
+     */
+    @RequestMapping(value = "/{shortCode}", method = RequestMethod.HEAD)
+    public ResponseEntity<Void> headOriginalUrl(
+            @PathVariable String shortCode) {
+
+        return redirectTo(
+                urlService.resolveOriginalUrl(shortCode)
+        );
+    }
+
+    private ResponseEntity<Void> redirectTo(String originalUrl) {
 
         HttpHeaders headers = new HttpHeaders();
 

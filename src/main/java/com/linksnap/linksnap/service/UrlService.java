@@ -60,8 +60,30 @@ public class UrlService {
         );
     }
 
+    /**
+     * Resolves a short code for a real visit (GET) and counts the click.
+     */
     @Transactional
-    public String getOriginalUrl(String shortCode) {
+    public String resolveOriginalUrlAndCountClick(String shortCode) {
+
+        ShortUrl shortUrl = findActiveShortUrl(shortCode);
+
+        urlRepository.incrementClickCount(shortUrl.getId());
+
+        return shortUrl.getOriginalUrl();
+    }
+
+    /**
+     * Resolves a short code without side effects, for requests that must not
+     * count as clicks (HEAD).
+     */
+    @Transactional(readOnly = true)
+    public String resolveOriginalUrl(String shortCode) {
+
+        return findActiveShortUrl(shortCode).getOriginalUrl();
+    }
+
+    private ShortUrl findActiveShortUrl(String shortCode) {
 
         ShortUrl shortUrl = urlRepository
                 .findByShortCode(shortCode)
@@ -80,13 +102,7 @@ public class UrlService {
             );
         }
 
-        shortUrl.setClickCount(
-                shortUrl.getClickCount() + 1
-        );
-
-        urlRepository.save(shortUrl);
-
-        return shortUrl.getOriginalUrl();
+        return shortUrl;
     }
 
     private String generateUniqueShortCode() {
