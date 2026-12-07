@@ -1,6 +1,7 @@
 
 package com.linksnap.linksnap.service;
 
+import com.linksnap.linksnap.config.AppProperties;
 import com.linksnap.linksnap.dto.CreateUrlRequest;
 import com.linksnap.linksnap.dto.UrlResponse;
 import com.linksnap.linksnap.entity.ShortUrl;
@@ -21,7 +22,7 @@ public class UrlService {
 
     private final UrlRepository urlRepository;
 
-    private static final String BASE_URL = "http://localhost:8080/";
+    private final AppProperties appProperties;
 
     private static final String CHARACTERS =
             "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
@@ -30,8 +31,9 @@ public class UrlService {
 
     private final SecureRandom secureRandom = new SecureRandom();
 
-    public UrlService(UrlRepository urlRepository) {
+    public UrlService(UrlRepository urlRepository, AppProperties appProperties) {
         this.urlRepository = urlRepository;
+        this.appProperties = appProperties;
     }
 
     @Transactional
@@ -52,7 +54,7 @@ public class UrlService {
 
         return new UrlResponse(
                 savedUrl.getOriginalUrl(),
-                BASE_URL + savedUrl.getShortCode(),
+                appProperties.shortUrlFor(savedUrl.getShortCode()),
                 savedUrl.getShortCode(),
                 savedUrl.getCreatedAt()
         );
@@ -153,7 +155,7 @@ public class UrlService {
                 shortUrl.getId(),
                 shortUrl.getOriginalUrl(),
                 shortUrl.getShortCode(),
-                BASE_URL + shortUrl.getShortCode(),
+                appProperties.shortUrlFor(shortUrl.getShortCode()),
                 shortUrl.getCreatedAt(),
                 shortUrl.getExpiresAt(),
                 shortUrl.getClickCount()
