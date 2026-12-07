@@ -1,33 +1,44 @@
-
 package com.linksnap.linksnap.service;
 
 import com.linksnap.linksnap.config.AppProperties;
 import com.linksnap.linksnap.dto.CreateUrlRequest;
+import com.linksnap.linksnap.dto.UrlDetailsResponse;
 import com.linksnap.linksnap.dto.UrlResponse;
 import com.linksnap.linksnap.entity.ShortUrl;
+import com.linksnap.linksnap.exception.InvalidUrlException;
+import com.linksnap.linksnap.exception.ShortUrlExpiredException;
+import com.linksnap.linksnap.exception.ShortUrlNotFoundException;
 import com.linksnap.linksnap.repository.UrlRepository;
-import com.linksnap.linksnap.dto.UrlDetailsResponse;
 
+import org.slf4j.Logger;
+import org.slf4j.LoggerFactory;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
-import org.springframework.web.server.ResponseStatusException;
-
-import org.springframework.http.HttpStatus;
 
 import java.net.URI;
 import java.security.SecureRandom;
+import java.sql.SQLException;
+import java.time.LocalDateTime;
 
 @Service
 public class UrlService {
 
-    private final UrlRepository urlRepository;
-
-    private final AppProperties appProperties;
+    private static final Logger log = LoggerFactory.getLogger(UrlService.class);
 
     private static final String CHARACTERS =
             "0123456789ABCDEFGHIJKLMNOPQRSTUVWXYZabcdefghijklmnopqrstuvwxyz";
 
     private static final int CODE_LENGTH = 6;
+
+    static final int MAX_CODE_ATTEMPTS = 5;
+
+    /** SQLState for unique_violation (PostgreSQL and the SQL standard). */
+    private static final String UNIQUE_VIOLATION_SQL_STATE = "23505";
+
+    private final UrlRepository urlRepository;
+
+    private final AppProperties appProperties;
 
     private final SecureRandom secureRandom = new SecureRandom();
 
@@ -36,28 +47,44 @@ public class UrlService {
         this.appProperties = appProperties;
     }
 
-    @Transactional
+    /**
+     * Creates a short URL with a random code. Uniqueness is enforced by the
+     * database's unique index: on a collision the insert fails and is retried with
+     * a new code. This avoids the race of check-then-insert.
+     *
+     * <p>Intentionally not {@code @Transactional}: each {@code saveAndFlush} runs in
+     * its own transaction, so a failed insert does not poison the retry.
+     */
     public UrlResponse createShortUrl(CreateUrlRequest request) {
 
         String originalUrl = request.originalUrl();
 
         validateUrl(originalUrl);
 
-        String shortCode = generateUniqueShortCode();
+        for (int attempt = 1; attempt <= MAX_CODE_ATTEMPTS; attempt++) {
+            try {
+                ShortUrl savedUrl = urlRepository.saveAndFlush(
+                        new ShortUrl(originalUrl, generateRandomCode())
+                );
 
-        ShortUrl shortUrl = new ShortUrl(
-                originalUrl,
-                shortCode
-        );
+                return new UrlResponse(
+                        savedUrl.getOriginalUrl(),
+                        appProperties.shortUrlFor(savedUrl.getShortCode()),
+                        savedUrl.getShortCode(),
+                        savedUrl.getCreatedAt()
+                );
 
-        ShortUrl savedUrl = urlRepository.save(shortUrl);
+            } catch (DataIntegrityViolationException exception) {
+                if (!isUniqueViolation(exception)) {
+                    throw exception;
+                }
+                log.warn("Short code collision on attempt {} of {}, retrying with a new code",
+                        attempt, MAX_CODE_ATTEMPTS);
+            }
+        }
 
-        return new UrlResponse(
-                savedUrl.getOriginalUrl(),
-                appProperties.shortUrlFor(savedUrl.getShortCode()),
-                savedUrl.getShortCode(),
-                savedUrl.getCreatedAt()
-        );
+        throw new IllegalStateException(
+                "Could not generate a unique short code after " + MAX_CODE_ATTEMPTS + " attempts");
     }
 
     /**
@@ -83,50 +110,54 @@ public class UrlService {
         return findActiveShortUrl(shortCode).getOriginalUrl();
     }
 
+    @Transactional(readOnly = true)
+    public UrlDetailsResponse getUrlDetails(String shortCode) {
+
+        ShortUrl shortUrl = findShortUrl(shortCode);
+
+        return new UrlDetailsResponse(
+                shortUrl.getId(),
+                shortUrl.getOriginalUrl(),
+                shortUrl.getShortCode(),
+                appProperties.shortUrlFor(shortUrl.getShortCode()),
+                shortUrl.getCreatedAt(),
+                shortUrl.getExpiresAt(),
+                shortUrl.getClickCount()
+        );
+    }
+
+    @Transactional
+    public void deleteShortUrl(String shortCode) {
+
+        urlRepository.delete(findShortUrl(shortCode));
+    }
+
+    private ShortUrl findShortUrl(String shortCode) {
+
+        return urlRepository
+                .findByShortCode(shortCode)
+                .orElseThrow(ShortUrlNotFoundException::new);
+    }
+
     private ShortUrl findActiveShortUrl(String shortCode) {
 
-        ShortUrl shortUrl = urlRepository
-                .findByShortCode(shortCode)
-                .orElseThrow(() -> new ResponseStatusException(
-                        HttpStatus.NOT_FOUND,
-                        "Short URL not found"
-                ));
+        ShortUrl shortUrl = findShortUrl(shortCode);
 
         if (shortUrl.getExpiresAt() != null &&
-                shortUrl.getExpiresAt().isBefore(
-                        java.time.LocalDateTime.now())) {
+                shortUrl.getExpiresAt().isBefore(LocalDateTime.now())) {
 
-            throw new ResponseStatusException(
-                    HttpStatus.GONE,
-                    "Short URL has expired"
-            );
+            throw new ShortUrlExpiredException();
         }
 
         return shortUrl;
     }
 
-    private String generateUniqueShortCode() {
-
-        String shortCode;
-
-        do {
-            shortCode = generateRandomCode();
-        } while (urlRepository.existsByShortCode(shortCode));
-
-        return shortCode;
-    }
-
     private String generateRandomCode() {
 
-        StringBuilder code = new StringBuilder();
+        StringBuilder code = new StringBuilder(CODE_LENGTH);
 
         for (int i = 0; i < CODE_LENGTH; i++) {
-
-            int index = secureRandom.nextInt(
-                    CHARACTERS.length()
-            );
-
-            code.append(CHARACTERS.charAt(index));
+            code.append(CHARACTERS.charAt(secureRandom.nextInt(CHARACTERS.length())));
         }
 
         return code.toString();
@@ -144,51 +175,24 @@ public class UrlService {
                             !scheme.equalsIgnoreCase("https")) ||
                     uri.getHost() == null) {
 
-                throw new IllegalArgumentException();
+                throw new InvalidUrlException();
             }
 
         } catch (IllegalArgumentException exception) {
 
-            throw new ResponseStatusException(
-                    HttpStatus.BAD_REQUEST,
-                    "Invalid URL. Provide a valid HTTP or HTTPS URL."
-            );
+            throw new InvalidUrlException();
         }
     }
 
+    static boolean isUniqueViolation(DataIntegrityViolationException exception) {
 
-    @Transactional(readOnly = true)
-    public UrlDetailsResponse getUrlDetails(String shortCode) {
+        for (Throwable cause = exception; cause != null; cause = cause.getCause()) {
+            if (cause instanceof SQLException sqlException
+                    && UNIQUE_VIOLATION_SQL_STATE.equals(sqlException.getSQLState())) {
+                return true;
+            }
+        }
 
-        ShortUrl shortUrl = urlRepository
-                .findByShortCode(shortCode)
-                .orElseThrow(() -> new ResponseStatusException(
-                        HttpStatus.NOT_FOUND,
-                        "Short URL not found"
-                ));
-
-        return new UrlDetailsResponse(
-                shortUrl.getId(),
-                shortUrl.getOriginalUrl(),
-                shortUrl.getShortCode(),
-                appProperties.shortUrlFor(shortUrl.getShortCode()),
-                shortUrl.getCreatedAt(),
-                shortUrl.getExpiresAt(),
-                shortUrl.getClickCount()
-        );
+        return false;
     }
-
-    @Transactional
-    public void deleteShortUrl(String shortCode) {
-
-        ShortUrl shortUrl = urlRepository
-                .findByShortCode(shortCode)
-                .orElseThrow(() -> new ResponseStatusException(
-                        HttpStatus.NOT_FOUND,
-                        "Short URL not found"
-                ));
-
-        urlRepository.delete(shortUrl);
-    }
-
 }

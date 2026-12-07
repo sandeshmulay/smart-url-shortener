@@ -13,8 +13,6 @@ public interface UrlRepository extends JpaRepository<ShortUrl, Long> {
 
     Optional<ShortUrl> findByShortCode(String shortCode);
 
-    boolean existsByShortCode(String shortCode);
-
     /**
      * Increments the click counter inside the database, so concurrent redirects
      * cannot overwrite each other's increments.
