@@ -3,12 +3,15 @@ package com.linksnap.linksnap.service;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
+import com.linksnap.linksnap.analytics.ClickRecorder;
+import com.linksnap.linksnap.analytics.Visit;
 import com.linksnap.linksnap.config.AppProperties;
 import com.linksnap.linksnap.dto.CreateUrlRequest;
 import com.linksnap.linksnap.dto.UrlDetailsResponse;
@@ -36,6 +39,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.NullAndEmptySource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.dao.DataIntegrityViolationException;
@@ -48,8 +52,14 @@ class UrlServiceTest {
 
     private static final String TARGET = "https://example.com/some/path";
 
+    private static final Visit VISIT = new Visit(
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/131.0 Safari/537.36", "https://example.org/", "203.0.113.9");
+
     @Mock
     private UrlRepository urlRepository;
+
+    @Mock
+    private ClickRecorder clickRecorder;
 
     private UrlService urlService;
 
@@ -57,7 +67,7 @@ class UrlServiceTest {
     void setUp() {
         AppProperties appProperties = new AppProperties("https://lnk.test");
         urlService = new UrlService(urlRepository, appProperties, new DestinationPolicy(appProperties),
-                Clock.fixed(NOW, ZoneOffset.UTC));
+                clickRecorder, Clock.fixed(NOW, ZoneOffset.UTC));
     }
 
     @Nested
@@ -306,11 +316,24 @@ class UrlServiceTest {
     class Resolve {
 
         @Test
-        void visitReturnsTargetAndCountsTheClick() {
+        void visitReturnsTargetCountsTheClickAndRecordsIt() {
             when(urlRepository.findByShortCode("abc123")).thenReturn(Optional.of(link("abc123", null)));
+            when(urlRepository.incrementClickCount(42L)).thenReturn(1);
 
-            assertThat(urlService.resolveOriginalUrlAndCountClick("abc123")).isEqualTo(TARGET);
-            verify(urlRepository).incrementClickCount(42L);
+            assertThat(urlService.resolveOriginalUrlAndCountClick("abc123", VISIT)).isEqualTo(TARGET);
+
+            InOrder order = inOrder(urlRepository, clickRecorder);
+            order.verify(urlRepository).incrementClickCount(42L);
+            order.verify(clickRecorder).record(42L, NOW, VISIT);
+        }
+
+        @Test
+        void linkDeletedDuringTheVisitStillRedirectsButIsNotRecorded() {
+            when(urlRepository.findByShortCode("abc123")).thenReturn(Optional.of(link("abc123", null)));
+            when(urlRepository.incrementClickCount(42L)).thenReturn(0);
+
+            assertThat(urlService.resolveOriginalUrlAndCountClick("abc123", VISIT)).isEqualTo(TARGET);
+            verifyNoInteractions(clickRecorder);
         }
 
         @Test
@@ -319,17 +342,19 @@ class UrlServiceTest {
 
             assertThat(urlService.resolveOriginalUrl("abc123")).isEqualTo(TARGET);
             verify(urlRepository, never()).incrementClickCount(any());
+            verifyNoInteractions(clickRecorder);
         }
 
         @Test
         void unknownCodeIsNotFound() {
             when(urlRepository.findByShortCode("nope00")).thenReturn(Optional.empty());
 
-            assertThatThrownBy(() -> urlService.resolveOriginalUrlAndCountClick("nope00"))
+            assertThatThrownBy(() -> urlService.resolveOriginalUrlAndCountClick("nope00", VISIT))
                     .isInstanceOf(ShortUrlNotFoundException.class);
             assertThatThrownBy(() -> urlService.resolveOriginalUrl("nope00"))
                     .isInstanceOf(ShortUrlNotFoundException.class);
             verify(urlRepository, never()).incrementClickCount(any());
+            verifyNoInteractions(clickRecorder);
         }
 
         @Test
@@ -337,11 +362,12 @@ class UrlServiceTest {
             when(urlRepository.findByShortCode("old000"))
                     .thenReturn(Optional.of(link("old000", NOW.minus(1, ChronoUnit.MICROS))));
 
-            assertThatThrownBy(() -> urlService.resolveOriginalUrlAndCountClick("old000"))
+            assertThatThrownBy(() -> urlService.resolveOriginalUrlAndCountClick("old000", VISIT))
                     .isInstanceOf(ShortUrlExpiredException.class);
             assertThatThrownBy(() -> urlService.resolveOriginalUrl("old000"))
                     .isInstanceOf(ShortUrlExpiredException.class);
             verify(urlRepository, never()).incrementClickCount(any());
+            verifyNoInteractions(clickRecorder);
         }
 
         @Test
@@ -350,8 +376,8 @@ class UrlServiceTest {
             when(urlRepository.findByShortCode("fut000"))
                     .thenReturn(Optional.of(link("fut000", NOW.plus(1, ChronoUnit.DAYS))));
 
-            assertThat(urlService.resolveOriginalUrlAndCountClick("now000")).isEqualTo(TARGET);
-            assertThat(urlService.resolveOriginalUrlAndCountClick("fut000")).isEqualTo(TARGET);
+            assertThat(urlService.resolveOriginalUrlAndCountClick("now000", VISIT)).isEqualTo(TARGET);
+            assertThat(urlService.resolveOriginalUrlAndCountClick("fut000", VISIT)).isEqualTo(TARGET);
             verify(urlRepository, times(2)).incrementClickCount(42L);
         }
     }

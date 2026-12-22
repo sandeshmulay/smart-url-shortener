@@ -1,6 +1,7 @@
 package com.linksnap.linksnap.ratelimit;
 
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
@@ -129,7 +130,7 @@ class LinkCreationRateLimitWebTest {
 
     @Test
     void onlyLinkCreationIsLimited() throws Exception {
-        when(urlService.resolveOriginalUrlAndCountClick("aB3xY9")).thenReturn("https://example.com");
+        when(urlService.resolveOriginalUrlAndCountClick(eq("aB3xY9"), any())).thenReturn("https://example.com");
         when(urlService.getUrlDetails("aB3xY9")).thenReturn(new UrlDetailsResponse(
                 1L, "https://example.com", "aB3xY9", "https://lnk.test/aB3xY9", Instant.now(), null, 0L));
         create("198.51.100.6").andExpect(status().isCreated());

@@ -89,6 +89,13 @@
 			<scope>test</scope>
 		</dependency>
 
+		<!-- Awaitility: waits for work done off the request thread (click recording) -->
+		<dependency>
+			<groupId>org.awaitility</groupId>
+			<artifactId>awaitility</artifactId>
+			<scope>test</scope>
+		</dependency>
+
 		<!-- Testcontainers: integration tests run against a throwaway PostgreSQL, never the dev database -->
 		<dependency>
 			<groupId>org.springframework.boot</groupId>

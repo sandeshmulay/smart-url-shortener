@@ -20,7 +20,7 @@ class FlywayMigrationIntegrationTest {
     private static final String LEGACY_SCHEMA = "legacy_baseline";
 
     /** Every migration in src/main/resources/db/migration, in order. Add new versions here. */
-    private static final List<String> ALL_VERSIONS = List.of("1", "2", "3", "4");
+    private static final List<String> ALL_VERSIONS = List.of("1", "2", "3", "4", "5");
 
     @Autowired
     private DataSource dataSource;

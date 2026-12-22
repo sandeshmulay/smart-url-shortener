@@ -1,5 +1,7 @@
 package com.linksnap.linksnap.service;
 
+import com.linksnap.linksnap.analytics.ClickRecorder;
+import com.linksnap.linksnap.analytics.Visit;
 import com.linksnap.linksnap.config.AppProperties;
 import com.linksnap.linksnap.dto.CreateUrlRequest;
 import com.linksnap.linksnap.dto.UrlDetailsResponse;
@@ -42,15 +44,18 @@ public class UrlService {
 
     private final DestinationPolicy destinationPolicy;
 
+    private final ClickRecorder clickRecorder;
+
     private final Clock clock;
 
     private final SecureRandom secureRandom = new SecureRandom();
 
     public UrlService(UrlRepository urlRepository, AppProperties appProperties,
-                      DestinationPolicy destinationPolicy, Clock clock) {
+                      DestinationPolicy destinationPolicy, ClickRecorder clickRecorder, Clock clock) {
         this.urlRepository = urlRepository;
         this.appProperties = appProperties;
         this.destinationPolicy = destinationPolicy;
+        this.clickRecorder = clickRecorder;
         this.clock = clock;
     }
 
@@ -147,14 +152,22 @@ public class UrlService {
     }
 
     /**
-     * Resolves a short code for a real visit (GET) and counts the click.
+     * Resolves a short code for a real visit (GET), counts the click and queues it for the
+     * link's statistics.
+     *
+     * <p>Not {@code @Transactional}: the lookup and the atomic increment each commit on
+     * their own, and the click is handed to the {@link ClickRecorder} only once the count
+     * has been committed. Recording is asynchronous and cannot fail or slow down the
+     * redirect. A link deleted between the lookup and the increment still redirects (it
+     * existed when the visit arrived) but is neither counted nor recorded.
      */
-    @Transactional
-    public String resolveOriginalUrlAndCountClick(String shortCode) {
+    public String resolveOriginalUrlAndCountClick(String shortCode, Visit visit) {
 
         ShortUrl shortUrl = findActiveShortUrl(shortCode);
 
-        urlRepository.incrementClickCount(shortUrl.getId());
+        if (urlRepository.incrementClickCount(shortUrl.getId()) > 0) {
+            clickRecorder.record(shortUrl.getId(), now(), visit);
+        }
 
         return shortUrl.getOriginalUrl();
     }

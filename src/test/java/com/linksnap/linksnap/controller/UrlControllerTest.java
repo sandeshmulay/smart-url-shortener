@@ -6,6 +6,7 @@ import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.nullValue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -19,6 +20,7 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.linksnap.linksnap.analytics.Visit;
 import com.linksnap.linksnap.config.ClockConfig;
 import com.linksnap.linksnap.dto.CreateUrlRequest;
 import com.linksnap.linksnap.dto.UrlDetailsResponse;
@@ -103,13 +105,39 @@ class UrlControllerTest {
 
     @Test
     void getRedirectsWith302AndCountsTheClick() throws Exception {
-        when(urlService.resolveOriginalUrlAndCountClick("aB3xY9")).thenReturn("https://example.com/path?q=1");
+        when(urlService.resolveOriginalUrlAndCountClick(eq("aB3xY9"), any())).thenReturn("https://example.com/path?q=1");
 
         mockMvc.perform(get("/aB3xY9"))
                 .andExpect(status().isFound())
                 .andExpect(header().string("Location", "https://example.com/path?q=1"));
 
         verify(urlService, never()).resolveOriginalUrl(any());
+    }
+
+    @Test
+    void redirectPassesTheVisitorsHeadersAndAddressToTheService() throws Exception {
+        when(urlService.resolveOriginalUrlAndCountClick(eq("aB3xY9"), any())).thenReturn("https://example.com");
+
+        mockMvc.perform(get("/aB3xY9")
+                        .header("User-Agent", "Mozilla/5.0 (X11; Linux x86_64) Firefox/133.0")
+                        .header("Referer", "https://news.example.org/story?id=7")
+                        .with(request -> {
+                            request.setRemoteAddr("203.0.113.9");
+                            return request;
+                        }))
+                .andExpect(status().isFound());
+
+        verify(urlService).resolveOriginalUrlAndCountClick("aB3xY9", new Visit(
+                "Mozilla/5.0 (X11; Linux x86_64) Firefox/133.0", "https://news.example.org/story?id=7", "203.0.113.9"));
+    }
+
+    @Test
+    void redirectWithoutHeadersPassesAnEmptyVisit() throws Exception {
+        when(urlService.resolveOriginalUrlAndCountClick(eq("aB3xY9"), any())).thenReturn("https://example.com");
+
+        mockMvc.perform(get("/aB3xY9")).andExpect(status().isFound());
+
+        verify(urlService).resolveOriginalUrlAndCountClick("aB3xY9", new Visit(null, null, "127.0.0.1"));
     }
 
     @Test
@@ -120,7 +148,7 @@ class UrlControllerTest {
                 .andExpect(status().isFound())
                 .andExpect(header().string("Location", "https://example.com/path"));
 
-        verify(urlService, never()).resolveOriginalUrlAndCountClick(any());
+        verify(urlService, never()).resolveOriginalUrlAndCountClick(any(), any());
     }
 
     @Test
@@ -199,7 +227,7 @@ class UrlControllerTest {
 
     @Test
     void unknownCodeReturns404Problem() throws Exception {
-        when(urlService.resolveOriginalUrlAndCountClick("nope00")).thenThrow(new ShortUrlNotFoundException());
+        when(urlService.resolveOriginalUrlAndCountClick(eq("nope00"), any())).thenThrow(new ShortUrlNotFoundException());
 
         mockMvc.perform(get("/nope00"))
                 .andExpect(status().isNotFound())
@@ -220,7 +248,7 @@ class UrlControllerTest {
 
     @Test
     void expiredCodeReturns410Problem() throws Exception {
-        when(urlService.resolveOriginalUrlAndCountClick("old000")).thenThrow(new ShortUrlExpiredException());
+        when(urlService.resolveOriginalUrlAndCountClick(eq("old000"), any())).thenThrow(new ShortUrlExpiredException());
 
         mockMvc.perform(get("/old000"))
                 .andExpect(status().isGone())

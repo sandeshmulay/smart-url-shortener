@@ -1,10 +1,12 @@
 
 package com.linksnap.linksnap.controller;
 
+import com.linksnap.linksnap.analytics.Visit;
 import com.linksnap.linksnap.dto.CreateUrlRequest;
 import com.linksnap.linksnap.dto.UrlResponse;
 import com.linksnap.linksnap.service.UrlService;
 
+import jakarta.servlet.http.HttpServletRequest;
 import jakarta.validation.Valid;
 
 import org.springframework.http.CacheControl;
@@ -45,12 +47,23 @@ public class UrlController {
                 .body(response);
     }
 
+    /**
+     * Counts the click and records it for the statistics. The headers the statistics need
+     * are copied here, on the request thread; the client address is used for the country
+     * lookup only and is never stored.
+     */
     @GetMapping("/{shortCode}")
     public ResponseEntity<Void> redirectToOriginalUrl(
-            @PathVariable String shortCode) {
+            @PathVariable String shortCode,
+            HttpServletRequest request) {
+
+        Visit visit = new Visit(
+                request.getHeader(HttpHeaders.USER_AGENT),
+                request.getHeader(HttpHeaders.REFERER),
+                request.getRemoteAddr());
 
         return redirectTo(
-                urlService.resolveOriginalUrlAndCountClick(shortCode)
+                urlService.resolveOriginalUrlAndCountClick(shortCode, visit)
         );
     }
 
