@@ -200,6 +200,7 @@ GitHub Actions runs the same build on every push to `main` and on every pull req
 | HEAD   | `/{shortCode}`           | Same status and `Location` as `GET`, not counted     | `302 Found`      |
 | GET    | `/api/urls/{shortCode}`  | Get details for a short URL                         | `200 OK`         |
 | DELETE | `/api/urls/{shortCode}`  | Delete a short URL (needs its management token)     | `204 No Content` |
+| GET    | `/api/urls/{shortCode}/stats` | [Click statistics](#click-statistics) (needs its management token) | `200 OK` |
 
 ### Create a short URL
 
@@ -232,7 +233,7 @@ Timestamps are ISO-8601 in UTC.
 
 ### Management token
 
-`managementToken` is the only way to delete the link. It is returned **once**, in the create
+`managementToken` is the only way to delete the link or read its [statistics](#click-statistics). It is returned **once**, in the create
 response (sent with `Cache-Control: no-store`): the server stores only a SHA-256 hash of it
 and cannot show it again. Keep it somewhere safe. Send it in the `X-Management-Token` header.
 
@@ -298,6 +299,60 @@ Response:
   "clickCount": 3
 }
 ```
+
+### Click statistics
+
+The owner of a link can read its statistics with its management token. The optional `days`
+parameter chooses the period: the last `days` calendar days in UTC, today included (default
+`30`, from `1` to `365`).
+
+```bash
+curl "http://localhost:8080/api/urls/aB3xY9/stats?days=7" \
+  -H "X-Management-Token: q9V1nX0yLk3hJt8RwZ2mB5cE7pA4sD6fG1uI0oP2rTw"
+```
+
+Response (`200 OK`, sent with `Cache-Control: no-store`):
+
+```json
+{
+  "shortCode": "aB3xY9",
+  "totalClicks": 42,
+  "days": 7,
+  "from": "2026-12-16",
+  "to": "2026-12-22",
+  "clicksPerDay": [
+    { "date": "2026-12-16", "clicks": 0 },
+    { "date": "2026-12-17", "clicks": 4 },
+    { "date": "2026-12-18", "clicks": 0 },
+    { "date": "2026-12-19", "clicks": 1 },
+    { "date": "2026-12-20", "clicks": 0 },
+    { "date": "2026-12-21", "clicks": 2 },
+    { "date": "2026-12-22", "clicks": 3 }
+  ],
+  "topReferrers": [ { "value": "www.google.com", "clicks": 6 }, { "value": null, "clicks": 4 } ],
+  "browsers":     [ { "value": "Chrome", "clicks": 7 }, { "value": "Safari", "clicks": 3 } ],
+  "devices":      [ { "value": "Mobile", "clicks": 6 }, { "value": "Desktop", "clicks": 4 } ],
+  "countries":    [ { "value": "GB", "clicks": 8 }, { "value": null, "clicks": 2 } ]
+}
+```
+
+| Field          | Meaning |
+|----------------|---------|
+| `totalClicks`  | Every click by a person since the link was created (its `clickCount`), whatever the period |
+| `days`, `from`, `to` | The period: `to` is today (UTC), `from` is `days - 1` days earlier |
+| `clicksPerDay` | One entry per day of the period, oldest first; days without clicks have `0` |
+| `topReferrers` | Referring domains, `null` for direct visits (no or unusable `Referer`) |
+| `browsers`, `devices`, `countries` | The values described in [Click analytics](#click-analytics); a `null` country is unknown |
+
+The four breakdowns cover the same period as `clicksPerDay`. Each lists at most the 10 values
+with the most clicks, most first (ties in alphabetical order, `null` last). Without the
+header the response is `401`; with a wrong token, or for a link that has no token, it is
+`403`; an invalid `days` is a `400` with `errors[0].field` = `days`. Statistics stay
+available after a link expires.
+
+`totalClicks` counts every click since the link was created, so it can be higher than the
+sum of `clicksPerDay`, which only covers the period. In rare cases, a click that the
+analytics queue had to drop is counted there but missing from the details (see below).
 
 ### Click analytics
 
@@ -453,9 +508,9 @@ the cause is logged on the server and never sent to the client.
 
 | Status                  | When                                                        |
 |-------------------------|-------------------------------------------------------------|
-| `400 Bad Request`       | A field is invalid: the URL (missing, malformed, unsafe destination), `customAlias` or `expiresAt`; `errors[]` names the field and the reason. Also malformed JSON (without `errors`) |
-| `401 Unauthorized`      | `DELETE` without the `X-Management-Token` header            |
-| `403 Forbidden`         | `DELETE` with a wrong token, or for a link that has no token |
+| `400 Bad Request`       | A field is invalid: the URL (missing, malformed, unsafe destination), `customAlias`, `expiresAt` or the `days` parameter of the statistics; `errors[]` names the field and the reason. Also malformed JSON (without `errors`) |
+| `401 Unauthorized`      | `DELETE` or statistics without the `X-Management-Token` header |
+| `403 Forbidden`         | `DELETE` or statistics with a wrong token, or for a link that has no token |
 | `404 Not Found`         | The short code (or the path) does not exist                 |
 | `405 Method Not Allowed`| The path exists but not with this HTTP method               |
 | `409 Conflict`          | The requested `customAlias` is already taken                |

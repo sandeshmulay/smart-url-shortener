@@ -2,6 +2,7 @@
 package com.linksnap.linksnap.controller;
 
 import com.linksnap.linksnap.analytics.Visit;
+import com.linksnap.linksnap.dto.ClickStatsResponse;
 import com.linksnap.linksnap.dto.CreateUrlRequest;
 import com.linksnap.linksnap.dto.UrlResponse;
 import com.linksnap.linksnap.service.UrlService;
@@ -101,6 +102,22 @@ public class UrlController {
         return ResponseEntity.ok(
                 urlService.getUrlDetails(shortCode)
         );
+    }
+
+    /**
+     * The link's click statistics for the last {@code days} days (default 30, at most 365).
+     * Requires the link's management token in {@value #MANAGEMENT_TOKEN_HEADER}, like
+     * {@code DELETE}. Statistics are private to the owner, so the response is never cached.
+     */
+    @GetMapping("/api/urls/{shortCode}/stats")
+    public ResponseEntity<ClickStatsResponse> getClickStats(
+            @PathVariable String shortCode,
+            @RequestParam(name = "days", required = false) String days,
+            @RequestHeader(name = MANAGEMENT_TOKEN_HEADER, required = false) String managementToken) {
+
+        return ResponseEntity.ok()
+                .cacheControl(CacheControl.noStore())
+                .body(urlService.getClickStats(shortCode, managementToken, days));
     }
 
     /**

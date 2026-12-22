@@ -16,6 +16,6 @@ public class ManagementTokenRejectedException extends RuntimeException {
 
     public static ManagementTokenRejectedException linkHasNoToken() {
         return new ManagementTokenRejectedException(
-                "This link was created without a management token and cannot be deleted through the API");
+                "This link was created without a management token and cannot be managed through the API");
     }
 }

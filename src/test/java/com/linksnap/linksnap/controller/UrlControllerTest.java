@@ -22,6 +22,9 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 
 import com.linksnap.linksnap.analytics.Visit;
 import com.linksnap.linksnap.config.ClockConfig;
+import com.linksnap.linksnap.dto.ClickStatsResponse;
+import com.linksnap.linksnap.dto.ClickStatsResponse.DailyClicks;
+import com.linksnap.linksnap.dto.ClickStatsResponse.ValueCount;
 import com.linksnap.linksnap.dto.CreateUrlRequest;
 import com.linksnap.linksnap.dto.UrlDetailsResponse;
 import com.linksnap.linksnap.dto.UrlResponse;
@@ -37,6 +40,8 @@ import com.linksnap.linksnap.service.ShortCodes;
 import com.linksnap.linksnap.service.UrlNormalizer;
 import com.linksnap.linksnap.service.UrlService;
 import java.time.Instant;
+import java.time.LocalDate;
+import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
@@ -166,6 +171,80 @@ class UrlControllerTest {
                 .andExpect(jsonPath("$", hasKey("expiresAt")))
                 .andExpect(jsonPath("$.expiresAt").value(nullValue()))
                 .andExpect(jsonPath("$.clickCount").value(3));
+    }
+
+    @Test
+    void statsReturn200WithAllFieldsAndAreNeverCached() throws Exception {
+        when(urlService.getClickStats("aB3xY9", TOKEN, "7")).thenReturn(new ClickStatsResponse(
+                "aB3xY9", 42L, 7, LocalDate.parse("2026-12-16"), LocalDate.parse("2026-12-22"),
+                List.of(new DailyClicks(LocalDate.parse("2026-12-16"), 0L), new DailyClicks(LocalDate.parse("2026-12-22"), 5L)),
+                List.of(new ValueCount("www.google.com", 3L), new ValueCount(null, 2L)),
+                List.of(new ValueCount("Chrome", 4L), new ValueCount("Safari", 1L)),
+                List.of(new ValueCount("Desktop", 5L)),
+                List.of(new ValueCount("GB", 4L), new ValueCount(null, 1L))));
+
+        mockMvc.perform(get("/api/urls/aB3xY9/stats").param("days", "7").header("X-Management-Token", TOKEN))
+                .andExpect(status().isOk())
+                .andExpect(content().contentType(MediaType.APPLICATION_JSON))
+                .andExpect(header().string("Cache-Control", "no-store"))
+                .andExpect(jsonPath("$.shortCode").value("aB3xY9"))
+                .andExpect(jsonPath("$.totalClicks").value(42))
+                .andExpect(jsonPath("$.days").value(7))
+                .andExpect(jsonPath("$.from").value("2026-12-16"))
+                .andExpect(jsonPath("$.to").value("2026-12-22"))
+                .andExpect(jsonPath("$.clicksPerDay[0].date").value("2026-12-16"))
+                .andExpect(jsonPath("$.clicksPerDay[0].clicks").value(0))
+                .andExpect(jsonPath("$.clicksPerDay[1].clicks").value(5))
+                .andExpect(jsonPath("$.topReferrers[0].value").value("www.google.com"))
+                .andExpect(jsonPath("$.topReferrers[0].clicks").value(3))
+                .andExpect(jsonPath("$.topReferrers[1]", hasKey("value")))
+                .andExpect(jsonPath("$.topReferrers[1].value").value(nullValue()))
+                .andExpect(jsonPath("$.browsers[0].value").value("Chrome"))
+                .andExpect(jsonPath("$.devices[0].value").value("Desktop"))
+                .andExpect(jsonPath("$.countries[0].value").value("GB"))
+                .andExpect(jsonPath("$.countries[1].value").value(nullValue()));
+    }
+
+    @Test
+    void statsWithoutDaysLetTheServiceApplyTheDefault() throws Exception {
+        when(urlService.getClickStats("aB3xY9", TOKEN, null)).thenReturn(new ClickStatsResponse(
+                "aB3xY9", 0L, 30, LocalDate.parse("2026-11-23"), LocalDate.parse("2026-12-22"),
+                List.of(), List.of(), List.of(), List.of(), List.of()));
+
+        mockMvc.perform(get("/api/urls/aB3xY9/stats").header("X-Management-Token", TOKEN))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.days").value(30));
+    }
+
+    @Test
+    void statsWithoutTokenReturn401Problem() throws Exception {
+        when(urlService.getClickStats("aB3xY9", null, null)).thenThrow(new ManagementTokenRequiredException());
+
+        mockMvc.perform(get("/api/urls/aB3xY9/stats"))
+                .andExpect(status().isUnauthorized())
+                .andExpect(content().contentType(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.instance").value("/api/urls/aB3xY9/stats"));
+    }
+
+    @Test
+    void statsWithWrongTokenReturn403Problem() throws Exception {
+        when(urlService.getClickStats("aB3xY9", "wrong", null)).thenThrow(ManagementTokenRejectedException.wrongToken());
+
+        mockMvc.perform(get("/api/urls/aB3xY9/stats").header("X-Management-Token", "wrong"))
+                .andExpect(status().isForbidden())
+                .andExpect(content().contentType(MediaType.APPLICATION_PROBLEM_JSON));
+    }
+
+    @Test
+    void statsWithInvalidDaysListTheDaysField() throws Exception {
+        when(urlService.getClickStats("aB3xY9", TOKEN, "400"))
+                .thenThrow(new InvalidFieldException("days", "days must be a whole number from 1 to 365"));
+
+        mockMvc.perform(get("/api/urls/aB3xY9/stats").param("days", "400").header("X-Management-Token", TOKEN))
+                .andExpect(status().isBadRequest())
+                .andExpect(content().contentType(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.errors[0].field").value("days"))
+                .andExpect(jsonPath("$.errors[0].message").value("days must be a whole number from 1 to 365"));
     }
 
     @Test

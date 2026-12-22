@@ -11,8 +11,10 @@ import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
 import com.linksnap.linksnap.analytics.ClickRecorder;
+import com.linksnap.linksnap.analytics.ClickStatistics;
 import com.linksnap.linksnap.analytics.Visit;
 import com.linksnap.linksnap.config.AppProperties;
+import com.linksnap.linksnap.dto.ClickStatsResponse;
 import com.linksnap.linksnap.dto.CreateUrlRequest;
 import com.linksnap.linksnap.dto.UrlDetailsResponse;
 import com.linksnap.linksnap.dto.UrlResponse;
@@ -28,8 +30,10 @@ import com.linksnap.linksnap.repository.UrlRepository;
 import java.sql.SQLException;
 import java.time.Clock;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
+import java.util.List;
 import java.util.Optional;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
@@ -61,13 +65,16 @@ class UrlServiceTest {
     @Mock
     private ClickRecorder clickRecorder;
 
+    @Mock
+    private ClickStatistics clickStatistics;
+
     private UrlService urlService;
 
     @BeforeEach
     void setUp() {
         AppProperties appProperties = new AppProperties("https://lnk.test");
         urlService = new UrlService(urlRepository, appProperties, new DestinationPolicy(appProperties),
-                clickRecorder, Clock.fixed(NOW, ZoneOffset.UTC));
+                clickRecorder, clickStatistics, Clock.fixed(NOW, ZoneOffset.UTC));
     }
 
     @Nested
@@ -498,12 +505,99 @@ class UrlServiceTest {
                     .isInstanceOf(ShortUrlNotFoundException.class);
             verify(urlRepository, never()).delete(any());
         }
+    }
 
-        private static ShortUrl linkWithToken(String code, String token) {
-            ShortUrl link = link(code, null);
-            link.setManagementTokenHash(ManagementTokens.hash(token));
-            return link;
+    @Nested
+    class Stats {
+
+        private final String token = ManagementTokens.generate();
+
+        private final ClickStatsResponse stats = new ClickStatsResponse("abc123", 9L, 30,
+                LocalDate.parse("2025-12-03"), LocalDate.parse("2026-01-01"), List.of(), List.of(), List.of(),
+                List.of(), List.of());
+
+        @Test
+        void ownerGetsTheStatisticsForTheDefault30Days() {
+            ShortUrl link = linkWithToken("abc123", token);
+            when(urlRepository.findByShortCode("abc123")).thenReturn(Optional.of(link));
+            when(clickStatistics.forLink(link, 30)).thenReturn(stats);
+
+            assertThat(urlService.getClickStats("abc123", token, null)).isSameAs(stats);
         }
+
+        @Test
+        void requestedPeriodIsPassedOn() {
+            ShortUrl link = linkWithToken("abc123", token);
+            when(urlRepository.findByShortCode("abc123")).thenReturn(Optional.of(link));
+            when(clickStatistics.forLink(link, 365)).thenReturn(stats);
+
+            assertThat(urlService.getClickStats("abc123", token, "365")).isSameAs(stats);
+        }
+
+        @Test
+        void expiredLinkStillHasStatistics() {
+            ShortUrl link = linkWithToken("old000", token);
+            link.setExpiresAt(NOW.minus(1, ChronoUnit.DAYS));
+            when(urlRepository.findByShortCode("old000")).thenReturn(Optional.of(link));
+            when(clickStatistics.forLink(link, 30)).thenReturn(stats);
+
+            assertThat(urlService.getClickStats("old000", token, null)).isSameAs(stats);
+        }
+
+        @ParameterizedTest
+        @NullAndEmptySource
+        @ValueSource(strings = {" "})
+        void missingTokenIsRequiredFirst(String missingToken) {
+            assertThatThrownBy(() -> urlService.getClickStats("abc123", missingToken, "not a number"))
+                    .isInstanceOf(ManagementTokenRequiredException.class);
+            verifyNoInteractions(urlRepository, clickStatistics);
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = {"0", "366", "-1", "abc", "1.5", "", " ", "1000000000000"})
+        void invalidPeriodIsRejectedBeforeTheLinkIsLookedUp(String days) {
+            assertThatThrownBy(() -> urlService.getClickStats("abc123", token, days))
+                    .isInstanceOfSatisfying(InvalidFieldException.class, exception -> {
+                        assertThat(exception.getField()).isEqualTo("days");
+                        assertThat(exception.getMessage()).isEqualTo("days must be a whole number from 1 to 365");
+                    });
+            verifyNoInteractions(urlRepository, clickStatistics);
+        }
+
+        @Test
+        void wrongTokenIsRejected() {
+            when(urlRepository.findByShortCode("abc123")).thenReturn(Optional.of(linkWithToken("abc123", token)));
+
+            assertThatThrownBy(() -> urlService.getClickStats("abc123", ManagementTokens.generate(), null))
+                    .isInstanceOf(ManagementTokenRejectedException.class)
+                    .hasMessage("Management token does not match this link");
+            verifyNoInteractions(clickStatistics);
+        }
+
+        @Test
+        void linkWithoutATokenHasNoAccessibleStatistics() {
+            when(urlRepository.findByShortCode("old123")).thenReturn(Optional.of(link("old123", null)));
+
+            assertThatThrownBy(() -> urlService.getClickStats("old123", token, null))
+                    .isInstanceOf(ManagementTokenRejectedException.class)
+                    .hasMessage("This link was created without a management token and cannot be managed through the API");
+            verifyNoInteractions(clickStatistics);
+        }
+
+        @Test
+        void unknownCodeIsNotFound() {
+            when(urlRepository.findByShortCode("nope00")).thenReturn(Optional.empty());
+
+            assertThatThrownBy(() -> urlService.getClickStats("nope00", token, null))
+                    .isInstanceOf(ShortUrlNotFoundException.class);
+            verifyNoInteractions(clickStatistics);
+        }
+    }
+
+    private static ShortUrl linkWithToken(String code, String token) {
+        ShortUrl link = link(code, null);
+        link.setManagementTokenHash(ManagementTokens.hash(token));
+        return link;
     }
 
     /** A stored link with id 42, created a day before NOW. */

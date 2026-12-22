@@ -2,13 +2,16 @@ package com.linksnap.linksnap.service;
 
 import com.linksnap.linksnap.analytics.BotDetector;
 import com.linksnap.linksnap.analytics.ClickRecorder;
+import com.linksnap.linksnap.analytics.ClickStatistics;
 import com.linksnap.linksnap.analytics.Visit;
 import com.linksnap.linksnap.config.AppProperties;
+import com.linksnap.linksnap.dto.ClickStatsResponse;
 import com.linksnap.linksnap.dto.CreateUrlRequest;
 import com.linksnap.linksnap.dto.UrlDetailsResponse;
 import com.linksnap.linksnap.dto.UrlResponse;
 import com.linksnap.linksnap.entity.ShortUrl;
 import com.linksnap.linksnap.exception.CustomAliasTakenException;
+import com.linksnap.linksnap.exception.InvalidFieldException;
 import com.linksnap.linksnap.exception.ManagementTokenRejectedException;
 import com.linksnap.linksnap.exception.ManagementTokenRequiredException;
 import com.linksnap.linksnap.exception.ShortUrlExpiredException;
@@ -47,16 +50,20 @@ public class UrlService {
 
     private final ClickRecorder clickRecorder;
 
+    private final ClickStatistics clickStatistics;
+
     private final Clock clock;
 
     private final SecureRandom secureRandom = new SecureRandom();
 
     public UrlService(UrlRepository urlRepository, AppProperties appProperties,
-                      DestinationPolicy destinationPolicy, ClickRecorder clickRecorder, Clock clock) {
+                      DestinationPolicy destinationPolicy, ClickRecorder clickRecorder,
+                      ClickStatistics clickStatistics, Clock clock) {
         this.urlRepository = urlRepository;
         this.appProperties = appProperties;
         this.destinationPolicy = destinationPolicy;
         this.clickRecorder = clickRecorder;
+        this.clickStatistics = clickStatistics;
         this.clock = clock;
     }
 
@@ -215,9 +222,34 @@ public class UrlService {
     @Transactional
     public void deleteShortUrl(String shortCode, @Nullable String managementToken) {
 
-        if (managementToken == null || managementToken.isBlank()) {
-            throw new ManagementTokenRequiredException();
-        }
+        urlRepository.delete(findManagedShortUrl(shortCode, managementToken));
+    }
+
+    /**
+     * A link's statistics for its owner, who must present its management token. Available
+     * for expired links too.
+     *
+     * @param days the {@code days} request parameter: null for the default of 30, or 1 to 365
+     * @throws ManagementTokenRequiredException if no token was sent (checked first)
+     * @throws InvalidFieldException            if {@code days} is invalid (checked before the
+     *                                          link is looked up)
+     * @throws ShortUrlNotFoundException        if the link does not exist
+     * @throws ManagementTokenRejectedException if the token is wrong, or the link has no token
+     */
+    @Transactional(readOnly = true)
+    public ClickStatsResponse getClickStats(String shortCode, @Nullable String managementToken,
+                                            @Nullable String days) {
+
+        requireManagementToken(managementToken);
+        int period = ClickStatistics.parseDays(days);
+
+        return clickStatistics.forLink(findManagedShortUrl(shortCode, managementToken), period);
+    }
+
+    /** The link, if {@code managementToken} is its token; see {@link #deleteShortUrl}. */
+    private ShortUrl findManagedShortUrl(String shortCode, @Nullable String managementToken) {
+
+        requireManagementToken(managementToken);
 
         ShortUrl shortUrl = findShortUrl(shortCode);
 
@@ -227,8 +259,14 @@ public class UrlService {
         if (!ManagementTokens.matches(managementToken, shortUrl.getManagementTokenHash())) {
             throw ManagementTokenRejectedException.wrongToken();
         }
+        return shortUrl;
+    }
 
-        urlRepository.delete(shortUrl);
+    private static void requireManagementToken(@Nullable String managementToken) {
+
+        if (managementToken == null || managementToken.isBlank()) {
+            throw new ManagementTokenRequiredException();
+        }
     }
 
     private ShortUrl findShortUrl(String shortCode) {
