@@ -164,7 +164,7 @@ class ClickRecorderTest {
             databaseHangs.await(10, TimeUnit.SECONDS);
             return invocation.getArgument(0);
         });
-        ClickRecorder recorder = new ClickRecorder(repository, CountryResolver.NONE, new AnalyticsProperties(1, null));
+        ClickRecorder recorder = new ClickRecorder(repository, CountryResolver.NONE, new AnalyticsProperties(1, null, 90));
         try {
             long start = System.nanoTime();
             for (int i = 0; i < 20; i++) {
@@ -188,7 +188,7 @@ class ClickRecorderTest {
             slowDatabase.await(200, TimeUnit.MILLISECONDS);
             return invocation.getArgument(0);
         });
-        ClickRecorder recorder = new ClickRecorder(repository, CountryResolver.NONE, new AnalyticsProperties(100, null));
+        ClickRecorder recorder = new ClickRecorder(repository, CountryResolver.NONE, new AnalyticsProperties(100, null, 90));
         for (int i = 0; i < 10; i++) {
             recorder.record(42L, CLICKED_AT, VISIT);
         }

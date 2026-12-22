@@ -150,6 +150,8 @@ case, dots replaced by `_` and dashes removed (`APP_RATELIMIT_CREATELINKS_CAPACI
 | `app.rate-limit.create-links.max-tracked-clients`| `100000`   | Clients tracked in memory at once; beyond it new clients get `429` until idle ones expire |
 | `app.analytics.queue-capacity`                   | `10000`    | Clicks waiting to be written to `click_events` at most; beyond it clicks are dropped from the statistics (and logged), never delaying redirects |
 | `app.analytics.geoip-database-path`              | `${GEOIP_DATABASE_PATH:}` (empty) | GeoLite2/GeoIP2 Country or City `.mmdb` file for click countries; empty records no country. See [Country lookup](#country-lookup-geolite2) |
+| `app.analytics.retention-days`                   | `90`       | Click events older than this many days are deleted; see [Retention](#retention) |
+| `app.analytics.retention-cleanup-cron`           | `0 30 3 * * *` | When the retention cleanup runs (Spring cron, UTC: daily at 03:30); `-` disables it |
 
 ## Database migrations (Flyway)
 
@@ -166,6 +168,7 @@ application refuses to start instead of changing the schema.
 | `V3__add_management_token_hash.sql`       | `management_token_hash` column |
 | `V4__widen_short_code_for_aliases.sql`    | `short_code` widened to 30 characters for custom aliases |
 | `V5__create_click_events.sql`             | The `click_events` table for [click analytics](#click-analytics) |
+| `V6__index_click_events_clicked_at.sql`   | Index on `click_events.clicked_at` for the [retention](#retention) cleanup |
 
 To change the schema, add a new file with the next version number, such as
 `V<next>__add_something.sql`. Never edit a migration that has already run anywhere: Flyway checks
@@ -351,7 +354,9 @@ header the response is `401`; with a wrong token, or for a link that has no toke
 available after a link expires.
 
 `totalClicks` counts every click since the link was created, so it can be higher than the
-sum of `clicksPerDay`, which only covers the period. In rare cases, a click that the
+sum of `clicksPerDay`, which only covers the period, and click details older than the
+[retention](#retention) period (90 days by default) are deleted: a longer period shows `0`
+for those days. In rare cases, a click that the
 analytics queue had to drop is counted there but missing from the details (see below).
 
 ### Click analytics
@@ -369,7 +374,8 @@ the `click_events` table for the link's statistics. Each event holds only:
 | `country_code`    | `GB`             | ISO 3166-1 alpha-2 country code from the optional [GeoIP database](#country-lookup-geolite2); `null` when unknown or when no database is configured |
 
 No IP address, raw `User-Agent` or full referrer URL is ever stored. `HEAD` requests are not
-recorded. A link's events are deleted with the link.
+recorded. A link's events are deleted with the link, and every event is deleted after the
+[retention](#retention) period.
 
 Recording happens in the background: the redirect only puts the click in a bounded in-memory
 queue (`app.analytics.queue-capacity`) and is answered at once. If the database is slow or
@@ -377,6 +383,22 @@ down, a full queue drops further clicks from the statistics, and a failed write 
 too; both are logged (at most once a minute) and the redirect is never delayed or broken.
 `clickCount` is updated synchronously and does not depend on this. Clicks still queued when
 the application stops get a few seconds to be written.
+
+### Retention
+
+Click details are personal data in aggregate, so they are not kept forever. A scheduled
+cleanup deletes the `click_events` older than `app.analytics.retention-days` (default `90`),
+every day at 03:30 UTC by default (`app.analytics.retention-cleanup-cron`, a Spring cron
+expression: second, minute, hour, day, month, weekday; `-` turns the cleanup off). It
+deletes in batches of 10,000 rows, each in its own short transaction, so recording clicks
+is never blocked; the log reports how many events were deleted. A failed run is logged and
+retried at the next run.
+
+Only the details go: `clickCount` (and `totalClicks` in the statistics) keeps counting every
+click since the link was created. Statistics for a period longer than the retention show `0`
+for the days that have been cleaned up, so raise `app.analytics.retention-days` (up to `365`
+or more) if you want full yearly statistics. With several application instances, each runs
+the cleanup; that is harmless, since deleting is idempotent.
 
 ### Bots
 
