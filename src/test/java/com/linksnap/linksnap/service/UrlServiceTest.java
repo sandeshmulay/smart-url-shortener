@@ -10,6 +10,7 @@ import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
+import com.linksnap.linksnap.QrImages;
 import com.linksnap.linksnap.analytics.ClickRecorder;
 import com.linksnap.linksnap.analytics.ClickStatistics;
 import com.linksnap.linksnap.analytics.Visit;
@@ -591,6 +592,69 @@ class UrlServiceTest {
             assertThatThrownBy(() -> urlService.getClickStats("nope00", token, null))
                     .isInstanceOf(ShortUrlNotFoundException.class);
             verifyNoInteractions(clickStatistics);
+        }
+    }
+
+    @Nested
+    class QrCode {
+
+        @Test
+        void encodesThePublicShortUrlAt256PixelsByDefault() throws Exception {
+            when(urlRepository.findByShortCode("abc123")).thenReturn(Optional.of(link("abc123", null)));
+
+            byte[] png = urlService.getQrCode("abc123", null);
+
+            assertThat(QrImages.read(png).getWidth()).isEqualTo(256);
+            assertThat(QrImages.decode(png)).isEqualTo("https://lnk.test/abc123");
+        }
+
+        @Test
+        void requestedSizeIsUsed() throws Exception {
+            when(urlRepository.findByShortCode("abc123")).thenReturn(Optional.of(link("abc123", null)));
+
+            assertThat(QrImages.read(urlService.getQrCode("abc123", "512")).getWidth()).isEqualTo(512);
+        }
+
+        @Test
+        void needsNoTokenEvenForALinkThatHasOne() throws Exception {
+            when(urlRepository.findByShortCode("abc123"))
+                    .thenReturn(Optional.of(linkWithToken("abc123", ManagementTokens.generate())));
+
+            assertThat(QrImages.decode(urlService.getQrCode("abc123", null))).isEqualTo("https://lnk.test/abc123");
+        }
+
+        @Test
+        void unknownLinkIsNotFound() {
+            assertThatThrownBy(() -> urlService.getQrCode("nope00", null))
+                    .isInstanceOf(ShortUrlNotFoundException.class);
+        }
+
+        @Test
+        void expiredLinkIsGoneLikeItsRedirect() {
+            when(urlRepository.findByShortCode("old000"))
+                    .thenReturn(Optional.of(link("old000", NOW.minus(1, ChronoUnit.SECONDS))));
+
+            assertThatThrownBy(() -> urlService.getQrCode("old000", null))
+                    .isInstanceOf(ShortUrlExpiredException.class);
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = {"63", "1025", "abc", ""})
+        void invalidSizeIsRejectedBeforeTheLinkIsLookedUp(String size) {
+            assertThatThrownBy(() -> urlService.getQrCode("abc123", size))
+                    .isInstanceOfSatisfying(InvalidFieldException.class,
+                            exception -> assertThat(exception.getField()).isEqualTo("size"));
+            verifyNoInteractions(urlRepository);
+        }
+
+        @Test
+        void neverCountsAClick() {
+            when(urlRepository.findByShortCode("abc123")).thenReturn(Optional.of(link("abc123", null)));
+
+            urlService.getQrCode("abc123", null);
+
+            verify(urlRepository, never()).incrementClickCount(any());
+            verifyNoInteractions(clickRecorder);
         }
     }
 

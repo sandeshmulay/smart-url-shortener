@@ -17,7 +17,10 @@ whoever created a link delete it with a secret management token.
   without slowing down or breaking the redirect
 - Optional [expiry](#expiry): expired links return HTTP 410 Gone
 - A per-link [management token](#management-token), returned once on creation and required to
-  delete the link; only its SHA-256 hash is stored
+  read the statistics or delete the link; only its SHA-256 hash is stored
+- [Click statistics](#click-statistics) for the link owner: clicks per day and the top referrers,
+  browsers, devices and countries, with old click details deleted after a [retention](#retention) period
+- A PNG [QR code](#qr-code) for every link
 - A per-IP [rate limit](#rate-limit) on link creation (HTTP 429 with `Retry-After`)
 - Input validation: absolute `http://` or `https://` URLs (scheme in any case) with a valid host, at most 2048 characters.
   Characters people paste but URLs do not allow (spaces, `|`, `{ }`, non-ASCII letters, ...) are percent-encoded the
@@ -35,6 +38,7 @@ whoever created a link delete it with a secret management token.
 - Spring Boot 4.2 (Web MVC, Data JPA, Validation)
 - PostgreSQL, with Flyway migrations
 - MaxMind GeoIP2 reader for the optional country lookup
+- ZXing (core) for QR codes
 - JUnit 5, Mockito and Testcontainers for tests
 - Maven (wrapper included), GitHub Actions for CI
 
@@ -204,6 +208,7 @@ GitHub Actions runs the same build on every push to `main` and on every pull req
 | GET    | `/api/urls/{shortCode}`  | Get details for a short URL                         | `200 OK`         |
 | DELETE | `/api/urls/{shortCode}`  | Delete a short URL (needs its management token)     | `204 No Content` |
 | GET    | `/api/urls/{shortCode}/stats` | [Click statistics](#click-statistics) (needs its management token) | `200 OK` |
+| GET    | `/api/urls/{shortCode}/qr` | [QR code](#qr-code) of the short URL as a PNG (`?size=64..1024`, default 256) | `200 OK` |
 
 ### Create a short URL
 
@@ -302,6 +307,25 @@ Response:
   "clickCount": 3
 }
 ```
+
+### QR code
+
+A PNG QR code of a link's short URL, for print or slides. It needs no token: it holds
+nothing that the short link itself does not. Scanning it is an ordinary visit to the short
+URL, so it is redirected and counted like any other click; fetching the image is not a click.
+
+```bash
+curl -o aB3xY9.png "http://localhost:8080/api/urls/aB3xY9/qr?size=512"
+```
+
+The optional `size` parameter is the width and height in pixels: `256` by default, from
+`64` to `1024`. Anything else, including a fraction or a unit such as `512px`, is a `400`
+with `errors[0].field` = `size`. The code uses error correction level M (it still scans
+with about 15% of it covered) and the white 4-module border scanners need, and it is
+centred in the square, so the image is always exactly `size` x `size` pixels. It is a
+black-and-white PNG of a few kB at most, sent as `image/png` with
+`Cache-Control: max-age=3600, public`. An unknown link is `404` and an expired one `410`,
+both as problem details even when the request accepts only images.
 
 ### Click statistics
 
@@ -530,13 +554,13 @@ the cause is logged on the server and never sent to the client.
 
 | Status                  | When                                                        |
 |-------------------------|-------------------------------------------------------------|
-| `400 Bad Request`       | A field is invalid: the URL (missing, malformed, unsafe destination), `customAlias`, `expiresAt` or the `days` parameter of the statistics; `errors[]` names the field and the reason. Also malformed JSON (without `errors`) |
+| `400 Bad Request`       | A field is invalid: the URL (missing, malformed, unsafe destination), `customAlias`, `expiresAt`, the `days` parameter of the statistics or the `size` of a QR code; `errors[]` names the field and the reason. Also malformed JSON (without `errors`) |
 | `401 Unauthorized`      | `DELETE` or statistics without the `X-Management-Token` header |
 | `403 Forbidden`         | `DELETE` or statistics with a wrong token, or for a link that has no token |
 | `404 Not Found`         | The short code (or the path) does not exist                 |
 | `405 Method Not Allowed`| The path exists but not with this HTTP method               |
 | `409 Conflict`          | The requested `customAlias` is already taken                |
-| `410 Gone`              | The short URL has expired                                   |
+| `410 Gone`              | The short URL has expired (redirect and QR code)            |
 | `415 Unsupported Media Type` | `POST /api/urls` with a body that is not JSON          |
 | `429 Too Many Requests` | Too many links created from your address; see `Retry-After` |
 | `500 Internal Server Error` | An unexpected error                                     |

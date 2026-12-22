@@ -195,6 +195,25 @@ public class UrlService {
         return findActiveShortUrl(shortCode).getOriginalUrl();
     }
 
+    /**
+     * A PNG QR code of the link's public short URL. Needs no token: the code holds nothing
+     * that the short link itself does not. Like the redirect, an expired link has none.
+     *
+     * @param size the {@code size} request parameter: null for 256, or 64 to 1024 pixels
+     * @throws InvalidFieldException      if {@code size} is invalid (checked first)
+     * @throws ShortUrlNotFoundException  if the link does not exist
+     * @throws ShortUrlExpiredException   if the link has expired
+     */
+    @Transactional(readOnly = true)
+    public byte[] getQrCode(String shortCode, @Nullable String size) {
+
+        int pixels = QrCodes.parseSize(size);
+
+        ShortUrl shortUrl = findActiveShortUrl(shortCode);
+
+        return QrCodes.png(appProperties.shortUrlFor(shortUrl.getShortCode()), pixels);
+    }
+
     @Transactional(readOnly = true)
     public UrlDetailsResponse getUrlDetails(String shortCode) {
 

@@ -248,6 +248,59 @@ class UrlControllerTest {
     }
 
     @Test
+    void qrCodeIsAPngCacheableForAnHour() throws Exception {
+        byte[] png = {(byte) 0x89, 'P', 'N', 'G', 1, 2, 3};
+        when(urlService.getQrCode("aB3xY9", "512")).thenReturn(png);
+
+        mockMvc.perform(get("/api/urls/aB3xY9/qr").param("size", "512"))
+                .andExpect(status().isOk())
+                .andExpect(content().contentType(MediaType.IMAGE_PNG))
+                .andExpect(header().string("Cache-Control", "max-age=3600, public"))
+                .andExpect(content().bytes(png));
+    }
+
+    @Test
+    void qrCodeWithoutSizeLetsTheServiceApplyTheDefault() throws Exception {
+        when(urlService.getQrCode("aB3xY9", null)).thenReturn(new byte[] {1});
+
+        mockMvc.perform(get("/api/urls/aB3xY9/qr"))
+                .andExpect(status().isOk());
+
+        verify(urlService).getQrCode("aB3xY9", null);
+    }
+
+    @Test
+    void qrCodeErrorsAreProblemDetailsEvenWhenOnlyImagesAreAccepted() throws Exception {
+        when(urlService.getQrCode("aB3xY9", "9999"))
+                .thenThrow(new InvalidFieldException("size", "size must be a whole number of pixels from 64 to 1024"));
+
+        mockMvc.perform(get("/api/urls/aB3xY9/qr").param("size", "9999").accept(MediaType.IMAGE_PNG))
+                .andExpect(status().isBadRequest())
+                .andExpect(content().contentType(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(header().doesNotExist("Cache-Control"))
+                .andExpect(jsonPath("$.errors[0].field").value("size"))
+                .andExpect(jsonPath("$.errors[0].message").value("size must be a whole number of pixels from 64 to 1024"));
+    }
+
+    @Test
+    void qrCodeForUnknownLinkIs404Problem() throws Exception {
+        when(urlService.getQrCode("nope00", null)).thenThrow(new ShortUrlNotFoundException());
+
+        mockMvc.perform(get("/api/urls/nope00/qr").accept(MediaType.IMAGE_PNG, MediaType.ALL))
+                .andExpect(status().isNotFound())
+                .andExpect(content().contentType(MediaType.APPLICATION_PROBLEM_JSON));
+    }
+
+    @Test
+    void qrCodeForExpiredLinkIs410Problem() throws Exception {
+        when(urlService.getQrCode("old000", null)).thenThrow(new ShortUrlExpiredException());
+
+        mockMvc.perform(get("/api/urls/old000/qr"))
+                .andExpect(status().isGone())
+                .andExpect(content().contentType(MediaType.APPLICATION_PROBLEM_JSON));
+    }
+
+    @Test
     void deleteWithTokenReturns204() throws Exception {
         mockMvc.perform(delete("/api/urls/aB3xY9").header("X-Management-Token", TOKEN))
                 .andExpect(status().isNoContent());
