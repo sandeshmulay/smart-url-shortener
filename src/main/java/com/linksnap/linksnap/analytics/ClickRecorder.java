@@ -5,6 +5,7 @@ import java.time.Duration;
 import java.time.Instant;
 import java.util.concurrent.Executor;
 import java.util.concurrent.atomic.AtomicLong;
+import org.jspecify.annotations.Nullable;
 import org.slf4j.Logger;
 import org.slf4j.LoggerFactory;
 import org.springframework.beans.factory.DisposableBean;
@@ -14,6 +15,10 @@ import org.springframework.stereotype.Component;
 
 /**
  * Records clicks for the statistics, off the request thread.
+ *
+ * <p>On its own threads it reduces the visit to the stored fields: referrer domain, browser,
+ * OS and device type, and the country from the {@link CountryResolver}. The visitor's IP
+ * address is only passed to that lookup; it is never stored or logged.
  *
  * <p>A redirect must never wait for, or fail because of, analytics. {@link #record} only
  * puts the click in a bounded in-memory queue and returns; a small pool of its own threads
@@ -40,6 +45,8 @@ public class ClickRecorder implements DisposableBean {
 
     private final ClickEventRepository repository;
 
+    private final CountryResolver countryResolver;
+
     private final Executor executor;
 
     private final AtomicLong failuresSinceWarning = new AtomicLong();
@@ -47,12 +54,14 @@ public class ClickRecorder implements DisposableBean {
     private final AtomicLong nextWarningAtNanos = new AtomicLong(System.nanoTime());
 
     @Autowired
-    public ClickRecorder(ClickEventRepository repository, AnalyticsProperties properties) {
-        this(repository, newExecutor(properties.queueCapacity()));
+    public ClickRecorder(ClickEventRepository repository, CountryResolver countryResolver,
+                         AnalyticsProperties properties) {
+        this(repository, countryResolver, newExecutor(properties.queueCapacity()));
     }
 
-    ClickRecorder(ClickEventRepository repository, Executor executor) {
+    ClickRecorder(ClickEventRepository repository, CountryResolver countryResolver, Executor executor) {
         this.repository = repository;
+        this.countryResolver = countryResolver;
         this.executor = executor;
     }
 
@@ -78,9 +87,22 @@ public class ClickRecorder implements DisposableBean {
                     clickedAt,
                     ReferrerDomains.domainOf(visit.referrer()),
                     UserAgentParser.parse(visit.userAgent()),
-                    null));
+                    countryOf(visit.clientAddress())));
         } catch (RuntimeException exception) {
             reportFailure(exception);
+        }
+    }
+
+    /**
+     * The visitor's country, or null. A failed lookup only costs the country: the click is
+     * still recorded. The address goes no further than the resolver.
+     */
+    private @Nullable String countryOf(@Nullable String clientAddress) {
+        try {
+            return countryResolver.countryCode(clientAddress);
+        } catch (RuntimeException lookupFailed) {
+            log.debug("Country lookup failed: {}", lookupFailed.getClass().getName());
+            return null;
         }
     }
 

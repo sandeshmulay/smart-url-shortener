@@ -12,8 +12,9 @@ whoever created a link delete it with a secret management token.
   but are not counted as clicks
 - Click counting, done atomically in the database so concurrent visits are never lost
 - Privacy-preserving [click analytics](#click-analytics): each click's time, referring domain,
-  browser, device type and OS are recorded in the background, without ever storing an IP
-  address, and without slowing down or breaking the redirect
+  browser, device type, OS and (with an optional local [GeoLite2](#country-lookup-geolite2)
+  database) country are recorded in the background, without ever storing an IP address, and
+  without slowing down or breaking the redirect
 - Optional [expiry](#expiry): expired links return HTTP 410 Gone
 - A per-link [management token](#management-token), returned once on creation and required to
   delete the link; only its SHA-256 hash is stored
@@ -33,6 +34,7 @@ whoever created a link delete it with a secret management token.
 - Java 21
 - Spring Boot 4.2 (Web MVC, Data JPA, Validation)
 - PostgreSQL, with Flyway migrations
+- MaxMind GeoIP2 reader for the optional country lookup
 - JUnit 5, Mockito and Testcontainers for tests
 - Maven (wrapper included), GitHub Actions for CI
 
@@ -84,6 +86,7 @@ APP_BASE_URL=http://localhost:8080
 | `DB_USERNAME`            | Yes                                              | Database user                                                |
 | `DB_PASSWORD`            | Yes                                              | Database password                                            |
 | `SPRING_PROFILES_ACTIVE` | No                                               | `dev` or `prod`; see [Profiles](#profiles)                   |
+| `GEOIP_DATABASE_PATH`    | No                                               | GeoLite2 Country database for click countries; see [Country lookup](#country-lookup-geolite2) |
 
 `.env` is read from the working directory and is listed in `.gitignore`, so your credentials
 stay out of version control. Real environment variables take precedence over `.env`.
@@ -146,6 +149,7 @@ case, dots replaced by `_` and dashes removed (`APP_RATELIMIT_CREATELINKS_CAPACI
 | `app.rate-limit.create-links.refill-period`      | `1m`       | Time in which that allowance refills, continuously |
 | `app.rate-limit.create-links.max-tracked-clients`| `100000`   | Clients tracked in memory at once; beyond it new clients get `429` until idle ones expire |
 | `app.analytics.queue-capacity`                   | `10000`    | Clicks waiting to be written to `click_events` at most; beyond it clicks are dropped from the statistics (and logged), never delaying redirects |
+| `app.analytics.geoip-database-path`              | `${GEOIP_DATABASE_PATH:}` (empty) | GeoLite2/GeoIP2 Country or City `.mmdb` file for click countries; empty records no country. See [Country lookup](#country-lookup-geolite2) |
 
 ## Database migrations (Flyway)
 
@@ -307,7 +311,7 @@ the `click_events` table for the link's statistics. Each event holds only:
 | `browser`         | `Chrome`         | `Chrome`, `Safari`, `Firefox`, `Edge`, `Opera`, `Samsung Internet`, `Internet Explorer` or `Other` |
 | `device_type`     | `Mobile`         | `Desktop`, `Mobile`, `Tablet` or `Other` |
 | `os`              | `Android`        | `Windows`, `macOS`, `iOS`, `Android`, `Linux`, `ChromeOS` or `Other` |
-| `country_code`    | `null`           | ISO 3166-1 alpha-2 country code; `null` when unknown |
+| `country_code`    | `GB`             | ISO 3166-1 alpha-2 country code from the optional [GeoIP database](#country-lookup-geolite2); `null` when unknown or when no database is configured |
 
 No IP address, raw `User-Agent` or full referrer URL is ever stored. `HEAD` requests are not
 recorded. A link's events are deleted with the link.
@@ -318,6 +322,54 @@ down, a full queue drops further clicks from the statistics, and a failed write 
 too; both are logged (at most once a minute) and the redirect is never delayed or broken.
 `clickCount` is updated synchronously and does not depend on this. Clicks still queued when
 the application stops get a few seconds to be written.
+
+### Country lookup (GeoLite2)
+
+The country of a click is looked up in a local MaxMind database file: the free
+[GeoLite2](https://dev.maxmind.com/geoip/geolite2-free-geolocation-data) Country (or City)
+database, or the commercial GeoIP2 equivalent. The lookup runs on the server, in
+microseconds; the visitor's IP address is passed to it in memory only and is never stored,
+logged or sent anywhere. Without a database file every `country_code` is `null` and
+everything else works the same.
+
+The database is licensed by MaxMind and is **not part of this repository** (`*.mmdb` is in
+`.gitignore`). To use it:
+
+1. Create a free account at <https://www.maxmind.com/en/geolite2/signup>, then, under
+   *Manage License Keys*, generate a license key.
+2. Download **GeoLite2 Country** in *GZIP* format from *Download Databases* and extract
+   `GeoLite2-Country.mmdb` from the archive. From a shell, with your account ID and license key:
+
+   ```bash
+   mkdir -p geoip
+   curl -fL -u "ACCOUNT_ID:LICENSE_KEY" -o geoip/GeoLite2-Country.tar.gz \
+     "https://download.maxmind.com/geoip/databases/GeoLite2-Country/download?suffix=tar.gz"
+   tar -xzf geoip/GeoLite2-Country.tar.gz -C geoip --strip-components=1 --wildcards '*.mmdb'
+   ```
+
+   MaxMind's [`geoipupdate`](https://dev.maxmind.com/geoip/updating-databases) tool can do
+   this and keep the file current.
+3. Point the application at the file, in `.env` or the environment (relative paths are
+   resolved from the working directory):
+
+   ```properties
+   GEOIP_DATABASE_PATH=geoip/GeoLite2-Country.mmdb
+   ```
+
+   or set the property `app.analytics.geoip-database-path` directly.
+4. Restart the application. The log says `Click countries are looked up in the
+   GeoLite2-Country database ...`.
+
+If the path is set but the file is missing, unreadable, not a MaxMind database, or another
+edition (such as ASN), the application refuses to start with a message naming the file,
+rather than silently recording no countries. Private, loopback and unknown addresses get
+`null`, so clicks from your own machine have no country.
+
+MaxMind publishes updates twice a week, and its license asks you to keep the database up to
+date and to credit it: *This product includes GeoLite2 data created by MaxMind, available
+from <https://www.maxmind.com>.* Replace the file and restart to use a new release. Behind a
+reverse proxy, enable forwarded headers (see [Rate limit](#rate-limit)), or every click gets
+the proxy's country.
 
 ### Rate limit
 

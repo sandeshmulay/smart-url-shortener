@@ -13,6 +13,7 @@ import static org.mockito.Mockito.when;
 import com.linksnap.linksnap.config.AnalyticsProperties;
 import java.time.Duration;
 import java.time.Instant;
+import java.util.Map;
 import java.util.concurrent.CountDownLatch;
 import java.util.concurrent.Executor;
 import java.util.concurrent.TimeUnit;
@@ -42,7 +43,7 @@ class ClickRecorderTest {
 
     @Test
     void storesOnlyTheReducedFieldsOfTheVisit() {
-        new ClickRecorder(repository, SAME_THREAD).record(42L, CLICKED_AT, VISIT);
+        new ClickRecorder(repository, CountryResolver.NONE, SAME_THREAD).record(42L, CLICKED_AT, VISIT);
 
         ArgumentCaptor<ClickEvent> saved = ArgumentCaptor.forClass(ClickEvent.class);
         verify(repository).save(saved.capture());
@@ -58,7 +59,7 @@ class ClickRecorderTest {
 
     @Test
     void visitWithoutHeadersIsStoredAsDirectAndOther() {
-        new ClickRecorder(repository, SAME_THREAD).record(7L, CLICKED_AT, new Visit(null, null, null));
+        new ClickRecorder(repository, CountryResolver.NONE, SAME_THREAD).record(7L, CLICKED_AT, new Visit(null, null, null));
 
         ArgumentCaptor<ClickEvent> saved = ArgumentCaptor.forClass(ClickEvent.class);
         verify(repository).save(saved.capture());
@@ -69,9 +70,49 @@ class ClickRecorderTest {
     }
 
     @Test
+    void countryIsLookedUpFromTheVisitorsAddress() {
+        CountryResolver resolver = mock(CountryResolver.class);
+        when(resolver.countryCode("203.0.113.9")).thenReturn("NL");
+
+        new ClickRecorder(repository, resolver, SAME_THREAD).record(42L, CLICKED_AT, VISIT);
+
+        ArgumentCaptor<ClickEvent> saved = ArgumentCaptor.forClass(ClickEvent.class);
+        verify(repository).save(saved.capture());
+        assertThat(saved.getValue().getCountryCode()).isEqualTo("NL");
+    }
+
+    @Test
+    void countryComesFromARealGeoIpDatabase() throws Exception {
+        try (GeoLite2CountryResolver resolver = new GeoLite2CountryResolver(
+                TestGeoDatabase.write("GeoLite2-Country", Map.of("203.0.113.0/24", "NL")))) {
+
+            new ClickRecorder(repository, resolver, SAME_THREAD).record(42L, CLICKED_AT, VISIT);
+        }
+
+        ArgumentCaptor<ClickEvent> saved = ArgumentCaptor.forClass(ClickEvent.class);
+        verify(repository).save(saved.capture());
+        assertThat(saved.getValue().getCountryCode()).isEqualTo("NL");
+    }
+
+    @Test
+    void failedCountryLookupStillRecordsTheClick(CapturedOutput output) {
+        CountryResolver broken = address -> {
+            throw new IllegalStateException("lookup exploded for " + address);
+        };
+
+        new ClickRecorder(repository, broken, SAME_THREAD).record(42L, CLICKED_AT, VISIT);
+
+        ArgumentCaptor<ClickEvent> saved = ArgumentCaptor.forClass(ClickEvent.class);
+        verify(repository).save(saved.capture());
+        assertThat(saved.getValue().getCountryCode()).isNull();
+        assertThat(saved.getValue().getBrowser()).isEqualTo("Safari");
+        assertThat(output).doesNotContain("could not be recorded").doesNotContain("203.0.113.9");
+    }
+
+    @Test
     void databaseFailureIsLoggedAndSwallowed(CapturedOutput output) {
         when(repository.save(any())).thenThrow(new DataAccessResourceFailureException("database is down"));
-        ClickRecorder recorder = new ClickRecorder(repository, SAME_THREAD);
+        ClickRecorder recorder = new ClickRecorder(repository, CountryResolver.NONE, SAME_THREAD);
 
         assertThatNoException().isThrownBy(() -> recorder.record(42L, CLICKED_AT, VISIT));
         assertThat(output).contains("1 click(s) could not be recorded").contains("database is down");
@@ -82,7 +123,7 @@ class ClickRecorderTest {
         Executor rejecting = task -> {
             throw new TaskRejectedException("queue full");
         };
-        ClickRecorder recorder = new ClickRecorder(repository, rejecting);
+        ClickRecorder recorder = new ClickRecorder(repository, CountryResolver.NONE, rejecting);
 
         assertThatNoException().isThrownBy(() -> recorder.record(42L, CLICKED_AT, VISIT));
         assertThat(output).contains("could not be recorded").contains("queue full");
@@ -92,7 +133,7 @@ class ClickRecorderTest {
     @Test
     void repeatedFailuresAreWarnedAboutOnlyOncePerInterval(CapturedOutput output) {
         when(repository.save(any())).thenThrow(new DataAccessResourceFailureException("database is down"));
-        ClickRecorder recorder = new ClickRecorder(repository, SAME_THREAD);
+        ClickRecorder recorder = new ClickRecorder(repository, CountryResolver.NONE, SAME_THREAD);
 
         for (int i = 0; i < 100; i++) {
             recorder.record(42L, CLICKED_AT, VISIT);
@@ -105,7 +146,7 @@ class ClickRecorderTest {
     void failureLogNeverContainsTheVisitorsAddressOrFullReferrer(CapturedOutput output) {
         when(repository.save(any())).thenThrow(new DataAccessResourceFailureException("database is down"));
 
-        new ClickRecorder(repository, SAME_THREAD).record(42L, CLICKED_AT, VISIT);
+        new ClickRecorder(repository, CountryResolver.NONE, SAME_THREAD).record(42L, CLICKED_AT, VISIT);
 
         assertThat(output).contains("could not be recorded")
                 .doesNotContain("203.0.113.9")
@@ -123,7 +164,7 @@ class ClickRecorderTest {
             databaseHangs.await(10, TimeUnit.SECONDS);
             return invocation.getArgument(0);
         });
-        ClickRecorder recorder = new ClickRecorder(repository, new AnalyticsProperties(1));
+        ClickRecorder recorder = new ClickRecorder(repository, CountryResolver.NONE, new AnalyticsProperties(1, null));
         try {
             long start = System.nanoTime();
             for (int i = 0; i < 20; i++) {
@@ -147,7 +188,7 @@ class ClickRecorderTest {
             slowDatabase.await(200, TimeUnit.MILLISECONDS);
             return invocation.getArgument(0);
         });
-        ClickRecorder recorder = new ClickRecorder(repository, new AnalyticsProperties(100));
+        ClickRecorder recorder = new ClickRecorder(repository, CountryResolver.NONE, new AnalyticsProperties(100, null));
         for (int i = 0; i < 10; i++) {
             recorder.record(42L, CLICKED_AT, VISIT);
         }
