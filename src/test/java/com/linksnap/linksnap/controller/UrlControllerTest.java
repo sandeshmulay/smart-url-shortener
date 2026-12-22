@@ -6,6 +6,7 @@ import static org.hamcrest.Matchers.hasSize;
 import static org.hamcrest.Matchers.not;
 import static org.hamcrest.Matchers.nullValue;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.ArgumentMatchers.eq;
 import static org.mockito.Mockito.doThrow;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.verify;
@@ -19,7 +20,11 @@ import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.jsonPath;
 import static org.springframework.test.web.servlet.result.MockMvcResultMatchers.status;
 
+import com.linksnap.linksnap.analytics.Visit;
 import com.linksnap.linksnap.config.ClockConfig;
+import com.linksnap.linksnap.dto.ClickStatsResponse;
+import com.linksnap.linksnap.dto.ClickStatsResponse.DailyClicks;
+import com.linksnap.linksnap.dto.ClickStatsResponse.ValueCount;
 import com.linksnap.linksnap.dto.CreateUrlRequest;
 import com.linksnap.linksnap.dto.UrlDetailsResponse;
 import com.linksnap.linksnap.dto.UrlResponse;
@@ -35,6 +40,8 @@ import com.linksnap.linksnap.service.ShortCodes;
 import com.linksnap.linksnap.service.UrlNormalizer;
 import com.linksnap.linksnap.service.UrlService;
 import java.time.Instant;
+import java.time.LocalDate;
+import java.util.List;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
 import org.springframework.boot.webmvc.test.autoconfigure.WebMvcTest;
@@ -103,13 +110,39 @@ class UrlControllerTest {
 
     @Test
     void getRedirectsWith302AndCountsTheClick() throws Exception {
-        when(urlService.resolveOriginalUrlAndCountClick("aB3xY9")).thenReturn("https://example.com/path?q=1");
+        when(urlService.resolveOriginalUrlAndCountClick(eq("aB3xY9"), any())).thenReturn("https://example.com/path?q=1");
 
         mockMvc.perform(get("/aB3xY9"))
                 .andExpect(status().isFound())
                 .andExpect(header().string("Location", "https://example.com/path?q=1"));
 
         verify(urlService, never()).resolveOriginalUrl(any());
+    }
+
+    @Test
+    void redirectPassesTheVisitorsHeadersAndAddressToTheService() throws Exception {
+        when(urlService.resolveOriginalUrlAndCountClick(eq("aB3xY9"), any())).thenReturn("https://example.com");
+
+        mockMvc.perform(get("/aB3xY9")
+                        .header("User-Agent", "Mozilla/5.0 (X11; Linux x86_64) Firefox/133.0")
+                        .header("Referer", "https://news.example.org/story?id=7")
+                        .with(request -> {
+                            request.setRemoteAddr("203.0.113.9");
+                            return request;
+                        }))
+                .andExpect(status().isFound());
+
+        verify(urlService).resolveOriginalUrlAndCountClick("aB3xY9", new Visit(
+                "Mozilla/5.0 (X11; Linux x86_64) Firefox/133.0", "https://news.example.org/story?id=7", "203.0.113.9"));
+    }
+
+    @Test
+    void redirectWithoutHeadersPassesAnEmptyVisit() throws Exception {
+        when(urlService.resolveOriginalUrlAndCountClick(eq("aB3xY9"), any())).thenReturn("https://example.com");
+
+        mockMvc.perform(get("/aB3xY9")).andExpect(status().isFound());
+
+        verify(urlService).resolveOriginalUrlAndCountClick("aB3xY9", new Visit(null, null, "127.0.0.1"));
     }
 
     @Test
@@ -120,7 +153,7 @@ class UrlControllerTest {
                 .andExpect(status().isFound())
                 .andExpect(header().string("Location", "https://example.com/path"));
 
-        verify(urlService, never()).resolveOriginalUrlAndCountClick(any());
+        verify(urlService, never()).resolveOriginalUrlAndCountClick(any(), any());
     }
 
     @Test
@@ -138,6 +171,133 @@ class UrlControllerTest {
                 .andExpect(jsonPath("$", hasKey("expiresAt")))
                 .andExpect(jsonPath("$.expiresAt").value(nullValue()))
                 .andExpect(jsonPath("$.clickCount").value(3));
+    }
+
+    @Test
+    void statsReturn200WithAllFieldsAndAreNeverCached() throws Exception {
+        when(urlService.getClickStats("aB3xY9", TOKEN, "7")).thenReturn(new ClickStatsResponse(
+                "aB3xY9", 42L, 7, LocalDate.parse("2026-12-16"), LocalDate.parse("2026-12-22"),
+                List.of(new DailyClicks(LocalDate.parse("2026-12-16"), 0L), new DailyClicks(LocalDate.parse("2026-12-22"), 5L)),
+                List.of(new ValueCount("www.google.com", 3L), new ValueCount(null, 2L)),
+                List.of(new ValueCount("Chrome", 4L), new ValueCount("Safari", 1L)),
+                List.of(new ValueCount("Desktop", 5L)),
+                List.of(new ValueCount("GB", 4L), new ValueCount(null, 1L))));
+
+        mockMvc.perform(get("/api/urls/aB3xY9/stats").param("days", "7").header("X-Management-Token", TOKEN))
+                .andExpect(status().isOk())
+                .andExpect(content().contentType(MediaType.APPLICATION_JSON))
+                .andExpect(header().string("Cache-Control", "no-store"))
+                .andExpect(jsonPath("$.shortCode").value("aB3xY9"))
+                .andExpect(jsonPath("$.totalClicks").value(42))
+                .andExpect(jsonPath("$.days").value(7))
+                .andExpect(jsonPath("$.from").value("2026-12-16"))
+                .andExpect(jsonPath("$.to").value("2026-12-22"))
+                .andExpect(jsonPath("$.clicksPerDay[0].date").value("2026-12-16"))
+                .andExpect(jsonPath("$.clicksPerDay[0].clicks").value(0))
+                .andExpect(jsonPath("$.clicksPerDay[1].clicks").value(5))
+                .andExpect(jsonPath("$.topReferrers[0].value").value("www.google.com"))
+                .andExpect(jsonPath("$.topReferrers[0].clicks").value(3))
+                .andExpect(jsonPath("$.topReferrers[1]", hasKey("value")))
+                .andExpect(jsonPath("$.topReferrers[1].value").value(nullValue()))
+                .andExpect(jsonPath("$.browsers[0].value").value("Chrome"))
+                .andExpect(jsonPath("$.devices[0].value").value("Desktop"))
+                .andExpect(jsonPath("$.countries[0].value").value("GB"))
+                .andExpect(jsonPath("$.countries[1].value").value(nullValue()));
+    }
+
+    @Test
+    void statsWithoutDaysLetTheServiceApplyTheDefault() throws Exception {
+        when(urlService.getClickStats("aB3xY9", TOKEN, null)).thenReturn(new ClickStatsResponse(
+                "aB3xY9", 0L, 30, LocalDate.parse("2026-11-23"), LocalDate.parse("2026-12-22"),
+                List.of(), List.of(), List.of(), List.of(), List.of()));
+
+        mockMvc.perform(get("/api/urls/aB3xY9/stats").header("X-Management-Token", TOKEN))
+                .andExpect(status().isOk())
+                .andExpect(jsonPath("$.days").value(30));
+    }
+
+    @Test
+    void statsWithoutTokenReturn401Problem() throws Exception {
+        when(urlService.getClickStats("aB3xY9", null, null)).thenThrow(new ManagementTokenRequiredException());
+
+        mockMvc.perform(get("/api/urls/aB3xY9/stats"))
+                .andExpect(status().isUnauthorized())
+                .andExpect(content().contentType(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.instance").value("/api/urls/aB3xY9/stats"));
+    }
+
+    @Test
+    void statsWithWrongTokenReturn403Problem() throws Exception {
+        when(urlService.getClickStats("aB3xY9", "wrong", null)).thenThrow(ManagementTokenRejectedException.wrongToken());
+
+        mockMvc.perform(get("/api/urls/aB3xY9/stats").header("X-Management-Token", "wrong"))
+                .andExpect(status().isForbidden())
+                .andExpect(content().contentType(MediaType.APPLICATION_PROBLEM_JSON));
+    }
+
+    @Test
+    void statsWithInvalidDaysListTheDaysField() throws Exception {
+        when(urlService.getClickStats("aB3xY9", TOKEN, "400"))
+                .thenThrow(new InvalidFieldException("days", "days must be a whole number from 1 to 365"));
+
+        mockMvc.perform(get("/api/urls/aB3xY9/stats").param("days", "400").header("X-Management-Token", TOKEN))
+                .andExpect(status().isBadRequest())
+                .andExpect(content().contentType(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(jsonPath("$.errors[0].field").value("days"))
+                .andExpect(jsonPath("$.errors[0].message").value("days must be a whole number from 1 to 365"));
+    }
+
+    @Test
+    void qrCodeIsAPngCacheableForAnHour() throws Exception {
+        byte[] png = {(byte) 0x89, 'P', 'N', 'G', 1, 2, 3};
+        when(urlService.getQrCode("aB3xY9", "512")).thenReturn(png);
+
+        mockMvc.perform(get("/api/urls/aB3xY9/qr").param("size", "512"))
+                .andExpect(status().isOk())
+                .andExpect(content().contentType(MediaType.IMAGE_PNG))
+                .andExpect(header().string("Cache-Control", "max-age=3600, public"))
+                .andExpect(content().bytes(png));
+    }
+
+    @Test
+    void qrCodeWithoutSizeLetsTheServiceApplyTheDefault() throws Exception {
+        when(urlService.getQrCode("aB3xY9", null)).thenReturn(new byte[] {1});
+
+        mockMvc.perform(get("/api/urls/aB3xY9/qr"))
+                .andExpect(status().isOk());
+
+        verify(urlService).getQrCode("aB3xY9", null);
+    }
+
+    @Test
+    void qrCodeErrorsAreProblemDetailsEvenWhenOnlyImagesAreAccepted() throws Exception {
+        when(urlService.getQrCode("aB3xY9", "9999"))
+                .thenThrow(new InvalidFieldException("size", "size must be a whole number of pixels from 64 to 1024"));
+
+        mockMvc.perform(get("/api/urls/aB3xY9/qr").param("size", "9999").accept(MediaType.IMAGE_PNG))
+                .andExpect(status().isBadRequest())
+                .andExpect(content().contentType(MediaType.APPLICATION_PROBLEM_JSON))
+                .andExpect(header().doesNotExist("Cache-Control"))
+                .andExpect(jsonPath("$.errors[0].field").value("size"))
+                .andExpect(jsonPath("$.errors[0].message").value("size must be a whole number of pixels from 64 to 1024"));
+    }
+
+    @Test
+    void qrCodeForUnknownLinkIs404Problem() throws Exception {
+        when(urlService.getQrCode("nope00", null)).thenThrow(new ShortUrlNotFoundException());
+
+        mockMvc.perform(get("/api/urls/nope00/qr").accept(MediaType.IMAGE_PNG, MediaType.ALL))
+                .andExpect(status().isNotFound())
+                .andExpect(content().contentType(MediaType.APPLICATION_PROBLEM_JSON));
+    }
+
+    @Test
+    void qrCodeForExpiredLinkIs410Problem() throws Exception {
+        when(urlService.getQrCode("old000", null)).thenThrow(new ShortUrlExpiredException());
+
+        mockMvc.perform(get("/api/urls/old000/qr"))
+                .andExpect(status().isGone())
+                .andExpect(content().contentType(MediaType.APPLICATION_PROBLEM_JSON));
     }
 
     @Test
@@ -199,7 +359,7 @@ class UrlControllerTest {
 
     @Test
     void unknownCodeReturns404Problem() throws Exception {
-        when(urlService.resolveOriginalUrlAndCountClick("nope00")).thenThrow(new ShortUrlNotFoundException());
+        when(urlService.resolveOriginalUrlAndCountClick(eq("nope00"), any())).thenThrow(new ShortUrlNotFoundException());
 
         mockMvc.perform(get("/nope00"))
                 .andExpect(status().isNotFound())
@@ -220,7 +380,7 @@ class UrlControllerTest {
 
     @Test
     void expiredCodeReturns410Problem() throws Exception {
-        when(urlService.resolveOriginalUrlAndCountClick("old000")).thenThrow(new ShortUrlExpiredException());
+        when(urlService.resolveOriginalUrlAndCountClick(eq("old000"), any())).thenThrow(new ShortUrlExpiredException());
 
         mockMvc.perform(get("/old000"))
                 .andExpect(status().isGone())

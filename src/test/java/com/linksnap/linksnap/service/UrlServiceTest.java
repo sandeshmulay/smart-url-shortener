@@ -3,13 +3,19 @@ package com.linksnap.linksnap.service;
 import static org.assertj.core.api.Assertions.assertThat;
 import static org.assertj.core.api.Assertions.assertThatThrownBy;
 import static org.mockito.ArgumentMatchers.any;
+import static org.mockito.Mockito.inOrder;
 import static org.mockito.Mockito.never;
 import static org.mockito.Mockito.times;
 import static org.mockito.Mockito.verify;
 import static org.mockito.Mockito.verifyNoInteractions;
 import static org.mockito.Mockito.when;
 
+import com.linksnap.linksnap.QrImages;
+import com.linksnap.linksnap.analytics.ClickRecorder;
+import com.linksnap.linksnap.analytics.ClickStatistics;
+import com.linksnap.linksnap.analytics.Visit;
 import com.linksnap.linksnap.config.AppProperties;
+import com.linksnap.linksnap.dto.ClickStatsResponse;
 import com.linksnap.linksnap.dto.CreateUrlRequest;
 import com.linksnap.linksnap.dto.UrlDetailsResponse;
 import com.linksnap.linksnap.dto.UrlResponse;
@@ -25,8 +31,10 @@ import com.linksnap.linksnap.repository.UrlRepository;
 import java.sql.SQLException;
 import java.time.Clock;
 import java.time.Instant;
+import java.time.LocalDate;
 import java.time.ZoneOffset;
 import java.time.temporal.ChronoUnit;
+import java.util.List;
 import java.util.Optional;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Nested;
@@ -36,6 +44,7 @@ import org.junit.jupiter.params.ParameterizedTest;
 import org.junit.jupiter.params.provider.NullAndEmptySource;
 import org.junit.jupiter.params.provider.ValueSource;
 import org.mockito.ArgumentCaptor;
+import org.mockito.InOrder;
 import org.mockito.Mock;
 import org.mockito.junit.jupiter.MockitoExtension;
 import org.springframework.dao.DataIntegrityViolationException;
@@ -48,8 +57,17 @@ class UrlServiceTest {
 
     private static final String TARGET = "https://example.com/some/path";
 
+    private static final Visit VISIT = new Visit(
+            "Mozilla/5.0 (Windows NT 10.0; Win64; x64) Chrome/131.0 Safari/537.36", "https://example.org/", "203.0.113.9");
+
     @Mock
     private UrlRepository urlRepository;
+
+    @Mock
+    private ClickRecorder clickRecorder;
+
+    @Mock
+    private ClickStatistics clickStatistics;
 
     private UrlService urlService;
 
@@ -57,7 +75,7 @@ class UrlServiceTest {
     void setUp() {
         AppProperties appProperties = new AppProperties("https://lnk.test");
         urlService = new UrlService(urlRepository, appProperties, new DestinationPolicy(appProperties),
-                Clock.fixed(NOW, ZoneOffset.UTC));
+                clickRecorder, clickStatistics, Clock.fixed(NOW, ZoneOffset.UTC));
     }
 
     @Nested
@@ -306,11 +324,54 @@ class UrlServiceTest {
     class Resolve {
 
         @Test
-        void visitReturnsTargetAndCountsTheClick() {
+        void visitReturnsTargetCountsTheClickAndRecordsIt() {
+            when(urlRepository.findByShortCode("abc123")).thenReturn(Optional.of(link("abc123", null)));
+            when(urlRepository.incrementClickCount(42L)).thenReturn(1);
+
+            assertThat(urlService.resolveOriginalUrlAndCountClick("abc123", VISIT)).isEqualTo(TARGET);
+
+            InOrder order = inOrder(urlRepository, clickRecorder);
+            order.verify(urlRepository).incrementClickCount(42L);
+            order.verify(clickRecorder).record(42L, NOW, VISIT);
+        }
+
+        @ParameterizedTest
+        @NullAndEmptySource
+        @ValueSource(strings = {
+                "Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)",
+                "facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)",
+                "curl/8.11.0",
+        })
+        void botIsRedirectedButNeitherCountedNorRecorded(String userAgent) {
             when(urlRepository.findByShortCode("abc123")).thenReturn(Optional.of(link("abc123", null)));
 
-            assertThat(urlService.resolveOriginalUrlAndCountClick("abc123")).isEqualTo(TARGET);
-            verify(urlRepository).incrementClickCount(42L);
+            Visit botVisit = new Visit(userAgent, "https://example.org/", "203.0.113.9");
+
+            assertThat(urlService.resolveOriginalUrlAndCountClick("abc123", botVisit)).isEqualTo(TARGET);
+            verify(urlRepository, never()).incrementClickCount(any());
+            verifyNoInteractions(clickRecorder);
+        }
+
+        @Test
+        void botGetsTheSameErrorsAsPeople() {
+            Visit botVisit = new Visit("Twitterbot/1.0", null, "203.0.113.9");
+            when(urlRepository.findByShortCode("nope00")).thenReturn(Optional.empty());
+            when(urlRepository.findByShortCode("old000"))
+                    .thenReturn(Optional.of(link("old000", NOW.minus(1, ChronoUnit.MICROS))));
+
+            assertThatThrownBy(() -> urlService.resolveOriginalUrlAndCountClick("nope00", botVisit))
+                    .isInstanceOf(ShortUrlNotFoundException.class);
+            assertThatThrownBy(() -> urlService.resolveOriginalUrlAndCountClick("old000", botVisit))
+                    .isInstanceOf(ShortUrlExpiredException.class);
+        }
+
+        @Test
+        void linkDeletedDuringTheVisitStillRedirectsButIsNotRecorded() {
+            when(urlRepository.findByShortCode("abc123")).thenReturn(Optional.of(link("abc123", null)));
+            when(urlRepository.incrementClickCount(42L)).thenReturn(0);
+
+            assertThat(urlService.resolveOriginalUrlAndCountClick("abc123", VISIT)).isEqualTo(TARGET);
+            verifyNoInteractions(clickRecorder);
         }
 
         @Test
@@ -319,17 +380,19 @@ class UrlServiceTest {
 
             assertThat(urlService.resolveOriginalUrl("abc123")).isEqualTo(TARGET);
             verify(urlRepository, never()).incrementClickCount(any());
+            verifyNoInteractions(clickRecorder);
         }
 
         @Test
         void unknownCodeIsNotFound() {
             when(urlRepository.findByShortCode("nope00")).thenReturn(Optional.empty());
 
-            assertThatThrownBy(() -> urlService.resolveOriginalUrlAndCountClick("nope00"))
+            assertThatThrownBy(() -> urlService.resolveOriginalUrlAndCountClick("nope00", VISIT))
                     .isInstanceOf(ShortUrlNotFoundException.class);
             assertThatThrownBy(() -> urlService.resolveOriginalUrl("nope00"))
                     .isInstanceOf(ShortUrlNotFoundException.class);
             verify(urlRepository, never()).incrementClickCount(any());
+            verifyNoInteractions(clickRecorder);
         }
 
         @Test
@@ -337,11 +400,12 @@ class UrlServiceTest {
             when(urlRepository.findByShortCode("old000"))
                     .thenReturn(Optional.of(link("old000", NOW.minus(1, ChronoUnit.MICROS))));
 
-            assertThatThrownBy(() -> urlService.resolveOriginalUrlAndCountClick("old000"))
+            assertThatThrownBy(() -> urlService.resolveOriginalUrlAndCountClick("old000", VISIT))
                     .isInstanceOf(ShortUrlExpiredException.class);
             assertThatThrownBy(() -> urlService.resolveOriginalUrl("old000"))
                     .isInstanceOf(ShortUrlExpiredException.class);
             verify(urlRepository, never()).incrementClickCount(any());
+            verifyNoInteractions(clickRecorder);
         }
 
         @Test
@@ -350,8 +414,8 @@ class UrlServiceTest {
             when(urlRepository.findByShortCode("fut000"))
                     .thenReturn(Optional.of(link("fut000", NOW.plus(1, ChronoUnit.DAYS))));
 
-            assertThat(urlService.resolveOriginalUrlAndCountClick("now000")).isEqualTo(TARGET);
-            assertThat(urlService.resolveOriginalUrlAndCountClick("fut000")).isEqualTo(TARGET);
+            assertThat(urlService.resolveOriginalUrlAndCountClick("now000", VISIT)).isEqualTo(TARGET);
+            assertThat(urlService.resolveOriginalUrlAndCountClick("fut000", VISIT)).isEqualTo(TARGET);
             verify(urlRepository, times(2)).incrementClickCount(42L);
         }
     }
@@ -442,12 +506,162 @@ class UrlServiceTest {
                     .isInstanceOf(ShortUrlNotFoundException.class);
             verify(urlRepository, never()).delete(any());
         }
+    }
 
-        private static ShortUrl linkWithToken(String code, String token) {
-            ShortUrl link = link(code, null);
-            link.setManagementTokenHash(ManagementTokens.hash(token));
-            return link;
+    @Nested
+    class Stats {
+
+        private final String token = ManagementTokens.generate();
+
+        private final ClickStatsResponse stats = new ClickStatsResponse("abc123", 9L, 30,
+                LocalDate.parse("2025-12-03"), LocalDate.parse("2026-01-01"), List.of(), List.of(), List.of(),
+                List.of(), List.of());
+
+        @Test
+        void ownerGetsTheStatisticsForTheDefault30Days() {
+            ShortUrl link = linkWithToken("abc123", token);
+            when(urlRepository.findByShortCode("abc123")).thenReturn(Optional.of(link));
+            when(clickStatistics.forLink(link, 30)).thenReturn(stats);
+
+            assertThat(urlService.getClickStats("abc123", token, null)).isSameAs(stats);
         }
+
+        @Test
+        void requestedPeriodIsPassedOn() {
+            ShortUrl link = linkWithToken("abc123", token);
+            when(urlRepository.findByShortCode("abc123")).thenReturn(Optional.of(link));
+            when(clickStatistics.forLink(link, 365)).thenReturn(stats);
+
+            assertThat(urlService.getClickStats("abc123", token, "365")).isSameAs(stats);
+        }
+
+        @Test
+        void expiredLinkStillHasStatistics() {
+            ShortUrl link = linkWithToken("old000", token);
+            link.setExpiresAt(NOW.minus(1, ChronoUnit.DAYS));
+            when(urlRepository.findByShortCode("old000")).thenReturn(Optional.of(link));
+            when(clickStatistics.forLink(link, 30)).thenReturn(stats);
+
+            assertThat(urlService.getClickStats("old000", token, null)).isSameAs(stats);
+        }
+
+        @ParameterizedTest
+        @NullAndEmptySource
+        @ValueSource(strings = {" "})
+        void missingTokenIsRequiredFirst(String missingToken) {
+            assertThatThrownBy(() -> urlService.getClickStats("abc123", missingToken, "not a number"))
+                    .isInstanceOf(ManagementTokenRequiredException.class);
+            verifyNoInteractions(urlRepository, clickStatistics);
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = {"0", "366", "-1", "abc", "1.5", "", " ", "1000000000000"})
+        void invalidPeriodIsRejectedBeforeTheLinkIsLookedUp(String days) {
+            assertThatThrownBy(() -> urlService.getClickStats("abc123", token, days))
+                    .isInstanceOfSatisfying(InvalidFieldException.class, exception -> {
+                        assertThat(exception.getField()).isEqualTo("days");
+                        assertThat(exception.getMessage()).isEqualTo("days must be a whole number from 1 to 365");
+                    });
+            verifyNoInteractions(urlRepository, clickStatistics);
+        }
+
+        @Test
+        void wrongTokenIsRejected() {
+            when(urlRepository.findByShortCode("abc123")).thenReturn(Optional.of(linkWithToken("abc123", token)));
+
+            assertThatThrownBy(() -> urlService.getClickStats("abc123", ManagementTokens.generate(), null))
+                    .isInstanceOf(ManagementTokenRejectedException.class)
+                    .hasMessage("Management token does not match this link");
+            verifyNoInteractions(clickStatistics);
+        }
+
+        @Test
+        void linkWithoutATokenHasNoAccessibleStatistics() {
+            when(urlRepository.findByShortCode("old123")).thenReturn(Optional.of(link("old123", null)));
+
+            assertThatThrownBy(() -> urlService.getClickStats("old123", token, null))
+                    .isInstanceOf(ManagementTokenRejectedException.class)
+                    .hasMessage("This link was created without a management token and cannot be managed through the API");
+            verifyNoInteractions(clickStatistics);
+        }
+
+        @Test
+        void unknownCodeIsNotFound() {
+            when(urlRepository.findByShortCode("nope00")).thenReturn(Optional.empty());
+
+            assertThatThrownBy(() -> urlService.getClickStats("nope00", token, null))
+                    .isInstanceOf(ShortUrlNotFoundException.class);
+            verifyNoInteractions(clickStatistics);
+        }
+    }
+
+    @Nested
+    class QrCode {
+
+        @Test
+        void encodesThePublicShortUrlAt256PixelsByDefault() throws Exception {
+            when(urlRepository.findByShortCode("abc123")).thenReturn(Optional.of(link("abc123", null)));
+
+            byte[] png = urlService.getQrCode("abc123", null);
+
+            assertThat(QrImages.read(png).getWidth()).isEqualTo(256);
+            assertThat(QrImages.decode(png)).isEqualTo("https://lnk.test/abc123");
+        }
+
+        @Test
+        void requestedSizeIsUsed() throws Exception {
+            when(urlRepository.findByShortCode("abc123")).thenReturn(Optional.of(link("abc123", null)));
+
+            assertThat(QrImages.read(urlService.getQrCode("abc123", "512")).getWidth()).isEqualTo(512);
+        }
+
+        @Test
+        void needsNoTokenEvenForALinkThatHasOne() throws Exception {
+            when(urlRepository.findByShortCode("abc123"))
+                    .thenReturn(Optional.of(linkWithToken("abc123", ManagementTokens.generate())));
+
+            assertThat(QrImages.decode(urlService.getQrCode("abc123", null))).isEqualTo("https://lnk.test/abc123");
+        }
+
+        @Test
+        void unknownLinkIsNotFound() {
+            assertThatThrownBy(() -> urlService.getQrCode("nope00", null))
+                    .isInstanceOf(ShortUrlNotFoundException.class);
+        }
+
+        @Test
+        void expiredLinkIsGoneLikeItsRedirect() {
+            when(urlRepository.findByShortCode("old000"))
+                    .thenReturn(Optional.of(link("old000", NOW.minus(1, ChronoUnit.SECONDS))));
+
+            assertThatThrownBy(() -> urlService.getQrCode("old000", null))
+                    .isInstanceOf(ShortUrlExpiredException.class);
+        }
+
+        @ParameterizedTest
+        @ValueSource(strings = {"63", "1025", "abc", ""})
+        void invalidSizeIsRejectedBeforeTheLinkIsLookedUp(String size) {
+            assertThatThrownBy(() -> urlService.getQrCode("abc123", size))
+                    .isInstanceOfSatisfying(InvalidFieldException.class,
+                            exception -> assertThat(exception.getField()).isEqualTo("size"));
+            verifyNoInteractions(urlRepository);
+        }
+
+        @Test
+        void neverCountsAClick() {
+            when(urlRepository.findByShortCode("abc123")).thenReturn(Optional.of(link("abc123", null)));
+
+            urlService.getQrCode("abc123", null);
+
+            verify(urlRepository, never()).incrementClickCount(any());
+            verifyNoInteractions(clickRecorder);
+        }
+    }
+
+    private static ShortUrl linkWithToken(String code, String token) {
+        ShortUrl link = link(code, null);
+        link.setManagementTokenHash(ManagementTokens.hash(token));
+        return link;
     }
 
     /** A stored link with id 42, created a day before NOW. */

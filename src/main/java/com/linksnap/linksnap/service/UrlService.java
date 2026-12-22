@@ -1,11 +1,17 @@
 package com.linksnap.linksnap.service;
 
+import com.linksnap.linksnap.analytics.BotDetector;
+import com.linksnap.linksnap.analytics.ClickRecorder;
+import com.linksnap.linksnap.analytics.ClickStatistics;
+import com.linksnap.linksnap.analytics.Visit;
 import com.linksnap.linksnap.config.AppProperties;
+import com.linksnap.linksnap.dto.ClickStatsResponse;
 import com.linksnap.linksnap.dto.CreateUrlRequest;
 import com.linksnap.linksnap.dto.UrlDetailsResponse;
 import com.linksnap.linksnap.dto.UrlResponse;
 import com.linksnap.linksnap.entity.ShortUrl;
 import com.linksnap.linksnap.exception.CustomAliasTakenException;
+import com.linksnap.linksnap.exception.InvalidFieldException;
 import com.linksnap.linksnap.exception.ManagementTokenRejectedException;
 import com.linksnap.linksnap.exception.ManagementTokenRequiredException;
 import com.linksnap.linksnap.exception.ShortUrlExpiredException;
@@ -42,15 +48,22 @@ public class UrlService {
 
     private final DestinationPolicy destinationPolicy;
 
+    private final ClickRecorder clickRecorder;
+
+    private final ClickStatistics clickStatistics;
+
     private final Clock clock;
 
     private final SecureRandom secureRandom = new SecureRandom();
 
     public UrlService(UrlRepository urlRepository, AppProperties appProperties,
-                      DestinationPolicy destinationPolicy, Clock clock) {
+                      DestinationPolicy destinationPolicy, ClickRecorder clickRecorder,
+                      ClickStatistics clickStatistics, Clock clock) {
         this.urlRepository = urlRepository;
         this.appProperties = appProperties;
         this.destinationPolicy = destinationPolicy;
+        this.clickRecorder = clickRecorder;
+        this.clickStatistics = clickStatistics;
         this.clock = clock;
     }
 
@@ -147,14 +160,27 @@ public class UrlService {
     }
 
     /**
-     * Resolves a short code for a real visit (GET) and counts the click.
+     * Resolves a short code for a visit (GET). A person's visit is counted and queued for
+     * the link's statistics; a bot ({@link BotDetector}) is redirected the same way but
+     * leaves no trace: it is neither counted nor recorded.
+     *
+     * <p>Not {@code @Transactional}: the lookup and the atomic increment each commit on
+     * their own, and the click is handed to the {@link ClickRecorder} only once the count
+     * has been committed. Recording is asynchronous and cannot fail or slow down the
+     * redirect. A link deleted between the lookup and the increment still redirects (it
+     * existed when the visit arrived) but is neither counted nor recorded.
      */
-    @Transactional
-    public String resolveOriginalUrlAndCountClick(String shortCode) {
+    public String resolveOriginalUrlAndCountClick(String shortCode, Visit visit) {
 
         ShortUrl shortUrl = findActiveShortUrl(shortCode);
 
-        urlRepository.incrementClickCount(shortUrl.getId());
+        if (BotDetector.isBot(visit.userAgent())) {
+            return shortUrl.getOriginalUrl();
+        }
+
+        if (urlRepository.incrementClickCount(shortUrl.getId()) > 0) {
+            clickRecorder.record(shortUrl.getId(), now(), visit);
+        }
 
         return shortUrl.getOriginalUrl();
     }
@@ -167,6 +193,25 @@ public class UrlService {
     public String resolveOriginalUrl(String shortCode) {
 
         return findActiveShortUrl(shortCode).getOriginalUrl();
+    }
+
+    /**
+     * A PNG QR code of the link's public short URL. Needs no token: the code holds nothing
+     * that the short link itself does not. Like the redirect, an expired link has none.
+     *
+     * @param size the {@code size} request parameter: null for 256, or 64 to 1024 pixels
+     * @throws InvalidFieldException      if {@code size} is invalid (checked first)
+     * @throws ShortUrlNotFoundException  if the link does not exist
+     * @throws ShortUrlExpiredException   if the link has expired
+     */
+    @Transactional(readOnly = true)
+    public byte[] getQrCode(String shortCode, @Nullable String size) {
+
+        int pixels = QrCodes.parseSize(size);
+
+        ShortUrl shortUrl = findActiveShortUrl(shortCode);
+
+        return QrCodes.png(appProperties.shortUrlFor(shortUrl.getShortCode()), pixels);
     }
 
     @Transactional(readOnly = true)
@@ -196,9 +241,34 @@ public class UrlService {
     @Transactional
     public void deleteShortUrl(String shortCode, @Nullable String managementToken) {
 
-        if (managementToken == null || managementToken.isBlank()) {
-            throw new ManagementTokenRequiredException();
-        }
+        urlRepository.delete(findManagedShortUrl(shortCode, managementToken));
+    }
+
+    /**
+     * A link's statistics for its owner, who must present its management token. Available
+     * for expired links too.
+     *
+     * @param days the {@code days} request parameter: null for the default of 30, or 1 to 365
+     * @throws ManagementTokenRequiredException if no token was sent (checked first)
+     * @throws InvalidFieldException            if {@code days} is invalid (checked before the
+     *                                          link is looked up)
+     * @throws ShortUrlNotFoundException        if the link does not exist
+     * @throws ManagementTokenRejectedException if the token is wrong, or the link has no token
+     */
+    @Transactional(readOnly = true)
+    public ClickStatsResponse getClickStats(String shortCode, @Nullable String managementToken,
+                                            @Nullable String days) {
+
+        requireManagementToken(managementToken);
+        int period = ClickStatistics.parseDays(days);
+
+        return clickStatistics.forLink(findManagedShortUrl(shortCode, managementToken), period);
+    }
+
+    /** The link, if {@code managementToken} is its token; see {@link #deleteShortUrl}. */
+    private ShortUrl findManagedShortUrl(String shortCode, @Nullable String managementToken) {
+
+        requireManagementToken(managementToken);
 
         ShortUrl shortUrl = findShortUrl(shortCode);
 
@@ -208,8 +278,14 @@ public class UrlService {
         if (!ManagementTokens.matches(managementToken, shortUrl.getManagementTokenHash())) {
             throw ManagementTokenRejectedException.wrongToken();
         }
+        return shortUrl;
+    }
 
-        urlRepository.delete(shortUrl);
+    private static void requireManagementToken(@Nullable String managementToken) {
+
+        if (managementToken == null || managementToken.isBlank()) {
+            throw new ManagementTokenRequiredException();
+        }
     }
 
     private ShortUrl findShortUrl(String shortCode) {
