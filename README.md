@@ -8,8 +8,8 @@ whoever created a link delete it with a secret management token.
 
 - Short links with a random 6-character alphanumeric code (generated with `SecureRandom`) or a
   [custom alias](#custom-alias) of your choice
-- Redirect from a short code to the original URL (HTTP 302). `HEAD` requests get the same answer
-  but are not counted as clicks
+- Redirect from a short code to the original URL (HTTP 302). `HEAD` requests and
+  [bots](#bots) get the same answer but are not counted as clicks
 - Click counting, done atomically in the database so concurrent visits are never lost
 - Privacy-preserving [click analytics](#click-analytics): each click's time, referring domain,
   browser, device type, OS and (with an optional local [GeoLite2](#country-lookup-geolite2)
@@ -196,7 +196,7 @@ GitHub Actions runs the same build on every push to `main` and on every pull req
 | Method | Endpoint                 | Description                                         | Success response |
 |--------|--------------------------|-----------------------------------------------------|------------------|
 | POST   | `/api/urls`              | Create a short URL                                  | `201 Created`    |
-| GET    | `/{shortCode}`           | Redirect to the original URL and count the click    | `302 Found`      |
+| GET    | `/{shortCode}`           | Redirect to the original URL and count the click (not for [bots](#bots)) | `302 Found`      |
 | HEAD   | `/{shortCode}`           | Same status and `Location` as `GET`, not counted     | `302 Found`      |
 | GET    | `/api/urls/{shortCode}`  | Get details for a short URL                         | `200 OK`         |
 | DELETE | `/api/urls/{shortCode}`  | Delete a short URL (needs its management token)     | `204 No Content` |
@@ -301,7 +301,7 @@ Response:
 
 ### Click analytics
 
-Every real click (a `GET` that is redirected) is counted in `clickCount` and also recorded in
+Every real click (a `GET` from a person, not a [bot](#bots), that is redirected) is counted in `clickCount` and also recorded in
 the `click_events` table for the link's statistics. Each event holds only:
 
 | Column            | Example          | Source |
@@ -322,6 +322,32 @@ down, a full queue drops further clicks from the statistics, and a failed write 
 too; both are logged (at most once a minute) and the redirect is never delayed or broken.
 `clickCount` is updated synchronously and does not depend on this. Clicks still queued when
 the application stops get a few seconds to be written.
+
+### Bots
+
+Bots are redirected like everyone else (same `302`, `404` or `410`), but they are **not
+counted and not recorded**: `clickCount` and the statistics only reflect people. A request is
+a bot when its `User-Agent`:
+
+- is missing or empty (every browser sends one);
+- names a crawler, SEO tool or monitor: contains `bot`, `crawl`, `spider` or `slurp`
+  (Googlebot, bingbot, GPTBot, AhrefsBot, UptimeRobot, ...);
+- names a link-preview fetcher, which opens a link the moment it is posted in a chat or a
+  feed: `facebookexternalhit`, `WhatsApp`, `Twitterbot`, `Slackbot`, `Discordbot`,
+  `LinkedInBot`, `TelegramBot`, Skype/Teams `Preview`, `Embedly`, `Iframely`, Mastodon, ...;
+- is a headless browser or audit tool (`HeadlessChrome`, `Lighthouse`), or an HTTP library
+  or command-line client: `curl`, `Wget`, `HTTPie`, `python-requests`, Java, Go and Node
+  clients, `PostmanRuntime`, ... These are scripts, not people following a link, so **to
+  count a click from the command line, send a browser user agent** (`curl -A "Mozilla/5.0 ..."`).
+
+In-app browsers (Facebook, Instagram, Pinterest, ...) are people and are counted. The full
+list is in `BotDetector`.
+
+Bots are skipped rather than stored with a flag. That is the simplest design that gives
+correct numbers: no extra column, no filter that every statistics query must remember,
+`clickCount` and `click_events` stay consistent, and crawler traffic does not grow the
+table. The cost is that bot traffic itself is not visible; if that is ever wanted, a
+per-link bot counter can be added without touching the click data.
 
 ### Country lookup (GeoLite2)
 

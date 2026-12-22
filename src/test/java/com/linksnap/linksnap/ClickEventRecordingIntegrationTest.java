@@ -13,6 +13,7 @@ import java.sql.Timestamp;
 import java.time.Duration;
 import java.time.Instant;
 import java.time.temporal.ChronoUnit;
+import java.util.List;
 import java.util.Map;
 import org.junit.jupiter.api.Test;
 import org.springframework.beans.factory.annotation.Autowired;
@@ -25,9 +26,6 @@ import org.springframework.jdbc.core.JdbcTemplate;
  */
 @IntegrationTest
 class ClickEventRecordingIntegrationTest {
-
-    static final String CHROME_ON_WINDOWS = "Mozilla/5.0 (Windows NT 10.0; Win64; x64) AppleWebKit/537.36 "
-            + "(KHTML, like Gecko) Chrome/131.0.0.0 Safari/537.36";
 
     private static final Duration ASYNC_TIMEOUT = Duration.ofSeconds(10);
 
@@ -46,7 +44,7 @@ class ClickEventRecordingIntegrationTest {
         String code = createLink("https://example.com/recorded");
 
         HttpResponse<String> redirect = send("GET", "/" + code, Map.of(
-                "User-Agent", CHROME_ON_WINDOWS,
+                "User-Agent", Browsers.CHROME_ON_WINDOWS,
                 "Referer", "https://www.Google.com/search?q=very+private+search"));
         assertThat(redirect.statusCode()).isEqualTo(302);
 
@@ -65,7 +63,7 @@ class ClickEventRecordingIntegrationTest {
         String code = createLink("https://example.com/private");
 
         send("GET", "/" + code, Map.of(
-                "User-Agent", CHROME_ON_WINDOWS,
+                "User-Agent", Browsers.CHROME_ON_WINDOWS,
                 "Referer", "https://mail.example.org/inbox?token=s3cr3t"));
         awaitSingleEvent(code);
 
@@ -88,8 +86,8 @@ class ClickEventRecordingIntegrationTest {
     void headIsNotRecorded() throws Exception {
         String code = createLink("https://example.com/head");
 
-        assertThat(send("HEAD", "/" + code, Map.of("User-Agent", CHROME_ON_WINDOWS)).statusCode()).isEqualTo(302);
-        assertThat(send("GET", "/" + code, Map.of("User-Agent", CHROME_ON_WINDOWS)).statusCode()).isEqualTo(302);
+        assertThat(send("HEAD", "/" + code, Map.of("User-Agent", Browsers.CHROME_ON_WINDOWS)).statusCode()).isEqualTo(302);
+        assertThat(send("GET", "/" + code, Map.of("User-Agent", Browsers.CHROME_ON_WINDOWS)).statusCode()).isEqualTo(302);
 
         awaitSingleEvent(code);
         // the HEAD request came first: had it been queued, it would have been written by now
@@ -97,12 +95,40 @@ class ClickEventRecordingIntegrationTest {
                 .until(() -> eventCount(code) == 1);
     }
 
+    /**
+     * A crawler, a link-preview fetcher, a script and a request without user agent (the JDK
+     * client sends its own, so an empty one is sent explicitly) are all redirected, but none
+     * is counted or recorded. A person's click afterwards is, and is the only one.
+     */
+    @Test
+    void botsAreRedirectedButNeitherCountedNorRecorded() throws Exception {
+        String code = createLink("https://example.com/bots");
+        List<Map<String, String>> bots = List.of(
+                Map.of("User-Agent", "Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)"),
+                Map.of("User-Agent", "facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)"),
+                Map.of("User-Agent", "curl/8.11.0"),
+                Map.of("User-Agent", ""),
+                Map.of()); // the JDK's own Java-http-client user agent
+
+        for (Map<String, String> bot : bots) {
+            HttpResponse<String> redirect = send("GET", "/" + code, bot);
+            assertThat(redirect.statusCode()).as("redirect for %s", bot).isEqualTo(302);
+            assertThat(redirect.headers().firstValue("Location")).hasValue("https://example.com/bots");
+        }
+        send("GET", "/" + code, Map.of("User-Agent", Browsers.CHROME_ON_WINDOWS));
+
+        awaitSingleEvent(code);
+        await().during(Duration.ofMillis(500)).atMost(ASYNC_TIMEOUT).until(() -> eventCount(code) == 1);
+        assertThat(jdbc.queryForObject("select click_count from short_urls where short_code = ?", Long.class, code))
+                .isEqualTo(1);
+    }
+
     @Test
     void eventsAreDeletedWithTheirLink() throws Exception {
         HttpResponse<String> created = send("POST", "/api/urls", Map.of(), "{\"originalUrl\":\"https://example.com/gone\"}");
         String code = JsonPath.read(created.body(), "$.shortCode");
         Long linkId = jdbc.queryForObject("select id from short_urls where short_code = ?", Long.class, code);
-        send("GET", "/" + code, Map.of("User-Agent", CHROME_ON_WINDOWS));
+        send("GET", "/" + code, Map.of("User-Agent", Browsers.CHROME_ON_WINDOWS));
         awaitSingleEvent(code);
 
         String token = JsonPath.read(created.body(), "$.managementToken");

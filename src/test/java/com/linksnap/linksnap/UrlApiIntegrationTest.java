@@ -368,6 +368,7 @@ class UrlApiIntegrationTest {
 
     private HttpResponse<String> sendWithToken(String method, String path, String token) throws Exception {
         HttpRequest request = HttpRequest.newBuilder(URI.create("http://localhost:" + port + path))
+                .header("User-Agent", Browsers.CHROME_ON_WINDOWS)
                 .header("X-Management-Token", token)
                 .method(method, HttpRequest.BodyPublishers.noBody())
                 .build();
@@ -375,7 +376,8 @@ class UrlApiIntegrationTest {
     }
 
     private HttpResponse<String> send(String method, String path, String jsonBody) throws Exception {
-        HttpRequest.Builder request = HttpRequest.newBuilder(URI.create("http://localhost:" + port + path));
+        HttpRequest.Builder request = HttpRequest.newBuilder(URI.create("http://localhost:" + port + path))
+                .header("User-Agent", Browsers.CHROME_ON_WINDOWS);
         if (jsonBody == null) {
             request.method(method, HttpRequest.BodyPublishers.noBody());
         } else {

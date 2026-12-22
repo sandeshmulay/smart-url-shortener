@@ -1,5 +1,6 @@
 package com.linksnap.linksnap.service;
 
+import com.linksnap.linksnap.analytics.BotDetector;
 import com.linksnap.linksnap.analytics.ClickRecorder;
 import com.linksnap.linksnap.analytics.Visit;
 import com.linksnap.linksnap.config.AppProperties;
@@ -152,8 +153,9 @@ public class UrlService {
     }
 
     /**
-     * Resolves a short code for a real visit (GET), counts the click and queues it for the
-     * link's statistics.
+     * Resolves a short code for a visit (GET). A person's visit is counted and queued for
+     * the link's statistics; a bot ({@link BotDetector}) is redirected the same way but
+     * leaves no trace: it is neither counted nor recorded.
      *
      * <p>Not {@code @Transactional}: the lookup and the atomic increment each commit on
      * their own, and the click is handed to the {@link ClickRecorder} only once the count
@@ -164,6 +166,10 @@ public class UrlService {
     public String resolveOriginalUrlAndCountClick(String shortCode, Visit visit) {
 
         ShortUrl shortUrl = findActiveShortUrl(shortCode);
+
+        if (BotDetector.isBot(visit.userAgent())) {
+            return shortUrl.getOriginalUrl();
+        }
 
         if (urlRepository.incrementClickCount(shortUrl.getId()) > 0) {
             clickRecorder.record(shortUrl.getId(), now(), visit);

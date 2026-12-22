@@ -327,6 +327,36 @@ class UrlServiceTest {
             order.verify(clickRecorder).record(42L, NOW, VISIT);
         }
 
+        @ParameterizedTest
+        @NullAndEmptySource
+        @ValueSource(strings = {
+                "Mozilla/5.0 (compatible; Googlebot/2.1; +http://www.google.com/bot.html)",
+                "facebookexternalhit/1.1 (+http://www.facebook.com/externalhit_uatext.php)",
+                "curl/8.11.0",
+        })
+        void botIsRedirectedButNeitherCountedNorRecorded(String userAgent) {
+            when(urlRepository.findByShortCode("abc123")).thenReturn(Optional.of(link("abc123", null)));
+
+            Visit botVisit = new Visit(userAgent, "https://example.org/", "203.0.113.9");
+
+            assertThat(urlService.resolveOriginalUrlAndCountClick("abc123", botVisit)).isEqualTo(TARGET);
+            verify(urlRepository, never()).incrementClickCount(any());
+            verifyNoInteractions(clickRecorder);
+        }
+
+        @Test
+        void botGetsTheSameErrorsAsPeople() {
+            Visit botVisit = new Visit("Twitterbot/1.0", null, "203.0.113.9");
+            when(urlRepository.findByShortCode("nope00")).thenReturn(Optional.empty());
+            when(urlRepository.findByShortCode("old000"))
+                    .thenReturn(Optional.of(link("old000", NOW.minus(1, ChronoUnit.MICROS))));
+
+            assertThatThrownBy(() -> urlService.resolveOriginalUrlAndCountClick("nope00", botVisit))
+                    .isInstanceOf(ShortUrlNotFoundException.class);
+            assertThatThrownBy(() -> urlService.resolveOriginalUrlAndCountClick("old000", botVisit))
+                    .isInstanceOf(ShortUrlExpiredException.class);
+        }
+
         @Test
         void linkDeletedDuringTheVisitStillRedirectsButIsNotRecorded() {
             when(urlRepository.findByShortCode("abc123")).thenReturn(Optional.of(link("abc123", null)));

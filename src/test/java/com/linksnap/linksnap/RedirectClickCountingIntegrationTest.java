@@ -87,6 +87,7 @@ class RedirectClickCountingIntegrationTest {
 
     private HttpResponse<Void> send(String method, String code) throws Exception {
         HttpRequest request = HttpRequest.newBuilder(URI.create("http://localhost:" + port + "/" + code))
+                .header("User-Agent", Browsers.CHROME_ON_WINDOWS)
                 .method(method, HttpRequest.BodyPublishers.noBody())
                 .build();
         return httpClient.send(request, HttpResponse.BodyHandlers.discarding());
